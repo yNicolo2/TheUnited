@@ -1,8 +1,0 @@
-class_name ItemModelData
-extends Resource
-# One 3D model for a dropped item. Set in the Inspector on the UI node (item_models).
-
-@export_enum("WATER", "BOTTLE", "RATION", "BAG", "HERBS", "MAG", "KIT", "KNIFE", "LIGHTER") var item_name: String = "WATER"
-@export var model: PackedScene
-@export var model_scale: float = 1.0
-@export var offset: Vector3 = Vector3.ZERO
