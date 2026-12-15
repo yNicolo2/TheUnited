@@ -3,344 +3,450 @@ PROJECT CONTEXT - Godot 4 first-person prototype (version 0.0.1 ALPHA)
 
 1. OVERVIEW
 -----------
-- Engine: Godot 4.1+ (uses `static var`). Language: GDScript 2.0.
-- Genre: first-person survival prototype (DayZ-like tone). Physics-based player,
-  stamina, crouch/slide, lean, backpack-style inventory, health and shield,
-  dropable/pickable items, pause menu with settings.
-- Owner writes to the assistant in Spanish, but ALL in-game UI text is English.
+- Engine: Godot 4.7 (opened in 4.7.2 stable). Language: GDScript 2.0.
+- Genre: first-person survival prototype (DayZ / The Last of Us tone). Physics-based
+  player, stamina, crouch/slide, lean, backpack inventory with crafting and a hotbar,
+  health and shield, dropable/pickable items, pause menu with settings and a
+  crosshair editor.
+- Owner writes to the assistant in Spanish. ALL in-game UI text is English.
 - Code comments are a mix of Spanish and English. Keep the existing style.
 - Visual direction: muted field palette (dark olive-grey, paper-white text,
-  silver/grey accents). Flat, square-cornered UI. No red accent (removed on
-  purpose), no glow, no rounded corners, no emojis, no "AI-looking" decoration.
-  Keep it restrained, professional, slightly hand-made.
-  Exception: the inventory card has a 1px border and a soft drop shadow, and is
-  80% opaque (20% transparent). Those were explicit owner requests.
+  silver/grey accents). Flat, square-cornered UI. No glow, no emojis, no "AI-looking"
+  decoration. Round key caps only for pad hints. Restrained, professional.
+  Explicit owner exceptions: the inventory card is 70% opaque with a 1px border and
+  a soft shadow; the hotbar is 70% opaque.
 - Owner prefers complete files over partial snippets when a change is large.
   Partial snippets are OK for small, clearly marked replacements.
-- Owner pastes Godot error output back. Always verify against that.
-- STATUS: the latest ui.gd, player.gd and item_icons.gd were written without
-  being run in Godot. Expect possible parse or property errors on first run.
+- Owner pastes Godot error output or screenshots. Always verify against that.
+- Owner uploads files to /mnt/user-data/uploads. Read them with the view tool before
+  answering. Do not assume a file is missing.
+- Owner reference images (e.g. The Last of Us UI, Valorant crosshair) are guides only.
+  Adapt them to the field palette, do not copy them.
+- STATUS: the latest ui.gd, hotbar.gd, health_hud.gd, inventory.gd, pause_settings.gd,
+  crosshair.gd, main.gd, pickup.gd and player.gd were written WITHOUT being run in
+  Godot. Expect parse or name errors on the first run. Check the Godot error panel.
+  Confirmed working by the owner: 3D model replaces the cube for dropped items; picking
+  up a dropped item works after the pickup.gd collect() fix; the hotbar G / Y drop works.
 
 2. FILE STRUCTURE
 -----------------
 Scene: res://main.tscn (root "Main", Node3D)
   - Baseplate (MeshInstance3D): floor. main.gd adds a BoxShape collision if missing.
   - CSGBox3D: test geometry.
+  - UI (CanvasLayer, script res://Scripts/ui.gd): a node that MUST exist in the scene
+    so its Inspector groups (Versión, WATER, BOTTLE, ...) are visible. main.gd finds it
+    by name "UI"; if it is missing, main.gd creates one by code and the Inspector
+    groups do not appear.
 
 Scripts (res://Scripts/):
-  - main.gd        : root script. _setup_input_map (ONE function only), baseplate
-                     collision, lighting + sky, creates Player (CharacterBody3D)
-                     in code, creates UI (CanvasLayer), calls ui.setup(player).
-                     NOT changed in this session.
-  - player.gd      : CharacterBody3D. Movement, jump buffer + coyote, stamina,
-                     crouch/toggle crouch, slide, lean (Q/E), camera, mouse + stick look.
-                     Camera system REWRITTEN (see section 4).
-  - ui.gd          : CanvasLayer (layer 5). HUD, vitals, inventory, pickup prompt,
-                     toast, context menu, pause menu, settings, graphics, blur,
-                     controller navigation, settings save/apply.
-                     Inventory and settings page REWRITTEN (see section 5).
-  - pickup.gd      : RigidBody3D dropped item. Colored cube sized by weight.
-                     Joins group "pickups". setup(data, at, kick), collect().
-                     NOT changed in this session.
-  - item_icons.gd  : static helper. Paints 64x64 item icons in code with two-tone
-                     shading and a thin dark outline. Two entry points:
-                       ItemIcons.get_icon(name, color)   colored, used for items
-                       ItemIcons.get_rail_icon(name)     black and white, inset,
-                                                         90% opacity, used on tabs
-                     Both cache ImageTextures (rail icons use the key "rail:NAME").
+  - main.gd        : root script (extends Node3D). Builds baseplate collision, lighting +
+                     sky, the Player (CharacterBody3D, created in code), and the UI
+                     (finds node "UI" or creates it). Registers EVERY input action in one
+                     `binds` dictionary inside _setup_ui(). There is no second input
+                     function (duplicate = double events).
+  - player.gd      : CharacterBody3D. Movement, stamina, crouch/toggle crouch, slide,
+                     lean (held, not disabled while sprinting), mouse + stick look, camera
+                     system. Lean input is forced to 0 while menus are open.
+  - ui.gd          : CanvasLayer (layer 5). CORE. Owns settings, stamina bar, state
+                     label, FPS, prompt, toast, blur, vignette, version label, the
+                     pickup logic, input routing, and the shared static style helpers.
+                     Creates the subsystems with load(...).new() and calls setup(self):
+                         health_hud  (health_hud.gd)     -> ui.health_hud
+                         hotbar      (hotbar.gd)         -> ui.hotbar
+                         inv         (inventory.gd)      -> ui.inv   (binds hotbar cells)
+                         pause       (pause_settings.gd) -> ui.pause
+                         crosshair   (crosshair.gd)      -> ui.crosshair and previews
+  - health_hud.gd  : RefCounted. Health and shield. Two thin bars with outlined numbers.
+                     Bottom-left in game. In inventory mode it moves to the top-left and
+                     shrinks to 80%, so the hotbar keeps the bottom.
+  - hotbar.gd      : RefCounted. Six slots at the bottom centre. Keys 1-6, mouse wheel,
+                     LB / RB. Its cells double as inventory slots while the inventory is
+                     open (see section 6). Modes: game, inventory, pause. Can be empty
+                     (active = NONE = -1). G / Y drops the equipped item.
+  - inventory.gd   : RefCounted. Backpack card (categories, grid, info line), CRAFT tab,
+                     context menu, drag / swap / fly animation, shift + click quick move,
+                     dropping items into the world (drop_slot). Hotbar cells are NOT drawn
+                     in the card.
+  - pause_settings.gd: RefCounted. Pause menu (RESUME / SETTINGS / GRAPHICS / QUIT), the
+                     settings page with tabs (DISPLAY, GAMEPLAY, CONTROLS, AUDIO,
+                     INTERFACE, CROSSHAIR), and the graphics page.
+  - crosshair.gd   : Control. Crosshair drawn in code from ui.settings (xh_* keys).
+                     Used in game and as a live preview in pause -> SETTINGS -> CROSSHAIR.
+  - pickup.gd      : RigidBody3D dropped item. Joins group "pickups". setup(data, at, kick),
+                     collect(). item = Dictionary with "name", "color", "w". Starts as a
+                     colored cube sized by weight; ui/inventory replace the cube with the
+                     item's 3D model when one is set (section 3). collect() animates the
+                     visible part (_visual()), not a fixed node, because the cube may have
+                     been removed by the model swap.
+  - item_icons.gd  : static helper. Paints 64x64 icons in code.
+                       ItemIcons.get_icon(name, color)  colored, items
+                       ItemIcons.get_rail_icon(name)    black and white, tabs (90% opacity)
+                     Both cache ImageTextures (rail icons use key "rail:NAME").
+                     Supported names: WATER, BOTTLE, RATION, BAG, HERBS, MAG, KIT, KNIFE,
+                     LIGHTER.
+  - item_model_data.gd: OBSOLETE. Not used any more. It can be deleted.
 
-Load order: main._ready -> _setup_input_map, _setup_baseplate, _setup_lighting,
-_setup_player, _setup_ui.
+Script load chain:
+  main._ready -> _setup_baseplate, _setup_lighting, _setup_player, _setup_ui
+  _setup_ui -> ui.setup(player) which, in order:
+     _load_settings, _build_crosshair, _build_hud,
+     health_hud.setup, hotbar.setup, inv.setup (binds hotbar cells), hotbar.bind_inventory,
+     pause.setup, _find_world_nodes, _apply_graphics, _apply_hud_flags, _build_version,
+     ready_ui = true, _layout.
+  ORDER MATTERS: the hotbar must exist before inv.setup, because the inventory binds the
+  hotbar cells.
 
-3. INPUT MAP (main.gd, _setup_input_map, one `binds` dictionary)
-----------------------------------------------------------------
-Keyboard + controller in one table. Action deadzone 0.2. Helpers: _key(), _button(), _stick().
-- move_forward W / LStick up        move_back S / LStick down
-- move_left A / LStick left         move_right D / LStick right
-- look_left/right/up/down           RStick
-- jump Space / A                    sprint Shift / L3 (LEFT_STICK)
-- crouch Ctrl / B                   interact F / X
-- lean_left Q / LB                  lean_right E / RB
-- pause_menu Esc / Start            inventory Tab / Back(Select)
-Built-in ui_* actions drive menus (arrows, D-pad, left stick, ui_accept =
-Enter/Space/A, ui_cancel = Esc/B).
+Scripts that need ui's static helpers preload it as a constant:
+  const UI := preload("res://Scripts/ui.gd")
+Subscripts (health_hud, hotbar, inventory, pause_settings) preload ui.gd. ui.gd must NOT
+preload them back (cyclic preload = error). ui.gd loads them with load(PATH).new().
+
+3. INSPECTOR (node UI, script ui.gd)
+------------------------------------
+Groups:
+  - Versión: version_text (String, default "0.0.1 ALPHA"). Bottom-right label.
+  - One group per item, each with three fields:
+      WATER          water_model (PackedScene), water_scale (1.0), water_offset (Vector3)
+      BOTTLE         bottle_model, bottle_scale, bottle_offset
+      RATION         ration_model, ration_scale, ration_offset
+      BAG (backpack) bag_model, bag_scale, bag_offset
+      HERBS          herbs_model, herbs_scale, herbs_offset
+      MAG            mag_model, mag_scale, mag_offset
+      KIT            kit_model, kit_scale, kit_offset
+      KNIFE          knife_model, knife_scale, knife_offset
+      LIGHTER        lighter_model, lighter_scale, lighter_offset
+How the model is used: inventory.gd _spawn_drop() creates the pickup RigidBody3D, then
+_swap_pickup_model() removes its MeshInstance3D children and adds an instance of the
+model, scaled and offset as set. Empty model = the default cube stays.
+ui.get_item_model(name) returns {"model", "scale", "offset"} or {}. It reads the
+properties with get("<name lower>_model") etc., so the item names above MUST match.
+Common mistake (seen by the owner): the model was put in the WATER group while the item
+dropped was BOTTLE. Each item uses only its own group. Fix: put the model in the group
+of that item.
+Confirmed: lowpolly_water_bottle.glb in res://models/lowpolly_water_bottle/ assigned to
+BOTTLE shows up when a bottle is dropped.
+
+4. INPUT MAP (main.gd, _setup_ui, one `binds` dictionary)
+----------------------------------------------------------
+Action deadzone 0.2 for sticks. Helpers: _key(), _button(), _stick().
+- move_forward W / LStick up         move_back S / LStick down
+- move_left A / LStick left          move_right D / LStick right
+- look_left/right/up/down            RStick
+- jump Space / A                     sprint Shift / L3
+- crouch Ctrl / B                    interact F / X
+- lean_left  Q / D-pad LEFT          lean_right E / D-pad RIGHT   (held)
+- hotbar_1 .. hotbar_6               keys 1 .. 6
+- hotbar_prev LB                     hotbar_next RB   (also mouse wheel, read in hotbar.gd)
+- tab_prev   Q / LB                  tab_next E / RB  (inventory category tabs)
+- drop       G / Y                   drops the equipped hotbar item (hotbar.gd)
+- pause_menu Esc / Start             inventory Tab / Back(Select)
+Built-in ui_* actions drive menus (arrows, D-pad, left stick, ui_accept = Enter / Space /
+A, ui_cancel = Esc / B).
 Crouch on B and ui_cancel on B do not conflict: crouch is ignored while menus open.
+Q/E and LB/RB do the same job in the game (hotbar prev/next, LB/RB; lean on Q/E) and in
+the inventory (tabs). The pad lean moved to the D-pad so LB/RB can select hotbar slots.
+Pressing a hotbar key that is already equipped unequips it (see section 6).
+Y in the inventory still opens the context menu on the cursor slot. The inventory
+handles Y before the hotbar, so G / Y only drops from the hotbar while the inventory is
+closed.
 
-SHARED KEYS: Q/E and LB/RB are used both for leaning (player.gd) and for switching
-inventory tabs (ui.gd). player.gd forces lean input to 0 while menus_open is true,
-so they do not conflict in practice.
-
-Past bug fixed: lean_left/lean_right were missing from binds, which caused
-"InputMap action doesn't exist" errors every frame in player.gd.
-Past bug fixed: main.gd had two _setup_input_map functions (parse error).
-
-4. PLAYER (player.gd) - CURRENT STATE
--------------------------------------
-Movement (unchanged from earlier versions):
-  Exports: walk_speed 3.2, sprint_speed 5.4, crouch_speed 1.6, jump_velocity 4.2,
-  gravity 18, crouch_toggle, max_stamina 100.
-  Constants: STAND_HEIGHT 1.8, CROUCH_HEIGHT 1.0, STAND_HEAD_Y 1.6, CROUCH_HEAD_Y 0.95,
-  SLIDE_TIME 0.9, JUMP_BUFFER_TIME 0.12, COYOTE_TIME 0.1.
-  Stamina: sprint drains 19/s, walk regen 6/s, idle regen 13/s. Jump costs 8,
-  slide costs 15. Exhausted below 0 until 35. fatigue = clamp(1 - stamina/40, 0, 1).
-  States emitted for HUD: IDLE, WALKING, SPRINTING, CROUCHED, SLIDING, AIRBORNE, EXHAUSTED.
+5. PLAYER (player.gd) - summary
+-------------------------------
+Movement and stamina are unchanged from earlier versions (walk 3.2, sprint 5.4,
+crouch 1.6, jump 4.2, gravity 18; sprint drains 19/s, walk regen 6/s, idle regen 13/s).
+  States for HUD: IDLE, WALKING, SPRINTING, CROUCHED, SLIDING, AIRBORNE, EXHAUSTED.
   Signals: stamina_changed(value, max), state_changed(name).
-  set_menus_open(bool): locks look/movement, frees the mouse. Lean input is 0 while open.
+  set_menus_open(bool): locks look and movement, frees the mouse, lean forced to 0.
+Mouse / pad look: mouse_sensitivity 0.0018 (ui sets sens * 0.0018), invert_y, pad_sens,
+  pad_deadzone. Look is applied directly (no smoothing). Pad stick uses a curve (^1.25).
+Camera was ported from script_completo_player_.gd (other project): sway, footstep bob,
+  breathing with exhaustion, landing spring, Q/E lean with wall bump, slide roll, FOV
+  boost while sprinting. Exports: base_fov 74 (settings "fov" overrides it), head_bob,
+  cam_shake (scales landing impact), sway_amount, sway_max, sway_return, roll_amount,
+  bob_*, breath_*, lean_*, slide_roll, slide_pitch, spring_stiffness, spring_damping.
+Not ported (not camera): recoil, shots, muzzle light, flashlight, ammo, reload, aim,
+  viewmodel, audio, shells, bullet impact, bodycam shader.
 
-Mouse / pad look (CHANGED):
-  mouse_sensitivity 0.0018 (ui sets it as sens * 0.0018), invert_y, pad_sens 1.0,
-  pad_deadzone 0.2.
-  Look is applied directly, with no smoothing (LOOK_SMOOTH removed).
-  _apply_look(dx, dy): rotate_y, head pitch clamped to +/-85 degrees, and adds to sway.
-  Pad: stick is passed through a curve (magnitude ^ PAD_CURVE, PAD_CURVE 1.25),
-  multiplied by pad_sens * PAD_LOOK_RATE (2.4) * delta.
+6. HOTBAR (hotbar.gd) AND THE INVENTORY LINK
+--------------------------------------------
+Six cells, CELL 46, GAP 6, LIFT 8. BOTTOM_GAP 34 px above the bottom edge.
+BAR_ALPHA 0.7 (30% transparent). The selected cell rises to y = 0 and scales 1.08.
+The selected item's name appears above the bar for NAME_HOLD 1.6s, and only when an
+item is equipped (name_label sits 34 px above the bar).
+CARD_W 400 (must match INV_WIDTH in inventory.gd). CARD_GAP 24, CARD_MARGIN 20.
 
-Camera (CHANGED: ported from script_completo_player_.gd of the other project):
-  Exports used:
-    base_fov 74, sprint_fov_boost 4.5 (was sprint_fov_extra 5 - renamed),
-    head_bob 1.0 (multiplies all footstep motion), cam_shake 1.0 (multiplies landing impact),
-    sway_amount 0.55, sway_max 0.11, sway_return 6.5, roll_amount 0.02.
-  Group "Bob de pasos": bob_freq 2.15, sprint_bob_freq_mult 1.18, bob_vertical 0.016,
-    bob_side 0.009, bob_roll 0.0065, bob_pitch 0.0038, sprint_bob_mult 1.25, crouch_bob_mult 0.55.
-  Group "Respiración y cansancio": breath_freq 1.85, breath_vertical 0.0075, breath_side 0.003,
-    breath_pitch 0.0045, breath_roll 0.0035, exertion_recovery_rate 0.22,
-    exhausted_breath_freq_mult 1.55, exhausted_breath_amp_mult 3.4,
-    exhausted_pitch_mult 3.2, exhausted_roll_mult 2.8.
-  Group "Salto y aterrizaje": landing_strength 0.18, spring_stiffness 135, spring_damping 11.5.
-  Group "Deslizamiento": slide_roll 0.065, slide_pitch -0.02.
+Equip / unequip:
+  active = NONE (-1) means nothing equipped. Pressing a hotbar key:
+    - on a different slot: equips it.
+    - on the slot already equipped: unequips it (active = NONE).
+  Wheel / LB / RB from NONE: first press goes to slot 1 (wheel down, LB) or slot 6
+  (wheel up, RB). Otherwise they step to the neighbour and wrap.
 
-  _update_camera(delta) runs every frame and does, in order:
-    - head height blends with crouch/slide (exponential smoothing)
-    - slide_blend blends toward 1 while sliding
-    - footsteps: bob_time advances with speed while moving; vertical bump per step,
-      lateral sway per two steps
-    - exertion: rises with slide, sprint, moving; falls while still. Jump adds 0.22,
-      landing adds impact*0.018, wall bump adds 0.08, slide end adds 0.32.
-      combined = max(exertion, fatigue) drives breath speed, breath size and tremor pitch/roll
-    - breath: sine breathing + chest wave, presence depends on idle and fatigue
-    - lean: spring on lean_factor (Q/E), safe lean via raycast from head to the side
-      (_compute_safe_lean), wall-hit bump spring (lean_bump), lean_eff smoothed
-    - landing: damped spring land_offset/land_vel, clamped -0.25..0.1
-    - camera.position = step bob + breath + lean side offset + landing offset
-    - camera.rotation: pitch = sway.y + extra_pitch + landing + bob + breath;
-      yaw = sway.x; roll = strafe roll + bob roll + breath roll + lean roll + slide roll
-    - FOV: base + sprint boost - fatigue pulse (-1.6 * fatigue * breath_pulse), lerped
-    - sway decays toward zero each frame (sway_return)
+Drop from the hotbar:
+  G (keyboard) or Y (pad), while the inventory is closed and a slot is equipped:
+  inv.drop_slot(hot_start + active), then the slot is unequipped. The item falls 0.9 m
+  in front of the player, same code as the inventory drop (toast, rumble, flash).
 
-  Lean (CHANGED): Q/E, held. NOT disabled while sprinting or airborne any more
-  (the other project's behavior). Old _lean_clearance and LEAN_DIST/LEAN_ROLL removed.
-  Lean exports: lean_angle 0.24, lean_side_offset 0.16, lean_drop_offset 0.045,
-  lean_speed 9.5, lean_overshoot 0.12, lean_wall_margin 0.18, lean_min_peek_ratio 0.15,
-  lean_wall_bump_strength 1.85.
+Modes (set by ui.menus_changed through hotbar.set_mode):
+  MODE_GAME (0)       bar centred at the bottom. Keys 1-6 / wheel / LB-RB select.
+  MODE_INVENTORY (1)  bar slides left so the card fits on the right (CARD_W 400,
+                      CARD_MARGIN 20, CARD_GAP 24). Its Panels take mouse input and
+                      inventory.gd treats them as slots hot_start..hot_start+5.
+  MODE_PAUSE (2)      bar fades out.
+Sprint bar (stamina_bar in ui.gd): sits just above the hotbar and follows it when it
+slides (_place_stamina, called every frame and from _layout).
 
-  REMOVED from player.gd: cam_offset/cam_vel jump pop spring, tilt from vertical
-  velocity, weight tilt from acceleration (accel_sm), old sprint_pitch, the +1.5 FOV
-  while airborne, look_target and look_delta, and the old strafe variable.
+Inventory and hotbar share slots:
+  inventory.gd _bind_hotbar() puts hotbar Panels/icons into slot_panels/slot_icons at
+  indices hot_start..hot_start+5. Drag, drop, swap, fly, cursor and grabbed styling all
+  use the same code for grid and hotbar. hotbar.restyle(i) gives a cell its normal look
+  when the inventory is closed (game / pause).
+  Drop onto a hotbar cell = swap (fly animation). Release outside the card, and not on a
+  cell = drop to the world.
+  Shift + click (mouse): moves the item to the first free slot of the other section
+  (backpack <-> hotbar), with the same fly animation. Says "No room" if that section is full.
+  Pad: the cursor moves up from the top grid row into the hotbar cells (_move), and A
+  places or grabs there. Keys 1-6 while an item is grabbed put it into that slot.
 
-  Jump: _trigger_jump_feedback() adds land_vel 0.48 and exertion 0.22.
-  Landing: _trigger_landing(prev_vel_y) when falling faster than 1.5 m/s
-  (land_vel += prev_vel_y * landing_strength * cam_shake).
+Hotbar keeps its own selection (active). Selection does not depend on the inventory.
 
-  Not ported (not camera movement): recoil, shots, muzzle light, flashlight,
-  ammo, reload, aim, viewmodel, audio, shells, bullet impact, bodycam shader,
-  gamepad-only rumble system from the other project.
+7. INVENTORY (inventory.gd)
+---------------------------
+RefCounted. ui = owner. Card is a PanelContainer added to ui.
+Constants: INV_WIDTH 400, INV_ALPHA 0.7, INV_MARGIN 20, SLOT_SIZE 52, SLOT_GAP 6,
+HOT_COUNT 6 (= hotbar COUNT), TAB_W 50, TAB_H 38, BODY_H 250, CRAFT_TAB 4, TAB_COUNT 5.
+The 6-column grid is 6 x 52 + 5 x 6 = 342 px, which fits inside the card after its
+24 px side margins.
+Layout, top to bottom:
+  - Header: "INVENTORY" and total weight.
+  - Tab row: Q / E (LB / RB with a pad), four category tabs with rail icons (BAG, KIT,
+    MAG, BOTTLE), the CRAFT tab, E.
+  - Rule.
+  - Body (fixed BODY_H), items view or craft view:
+      Items: category name + "used / total", grid of the active category, info line
+      (name, weight, description; "EMPTY" for empty slots, "grabbed" when held).
+      Craft: recipe list (150px) on the left; title, description, needs ("have / want"),
+      CRAFT button (MISSING when disabled).
+  - Rule, footer key chips (HFlowContainer; rebuilt when mode or tab changes).
+The hotbar is NOT in this card. It slides left, next to the card (section 6).
+SECTIONS (cols x rows, icon): CAMPING BACKPACK 6x3 (BAG), TACTICAL RIG 4x2 (KIT),
+  POCKETS 4x1 (MAG), POUCH 4x1 (BOTTLE). Grid host keeps the tallest grid's height.
+ITEM_DB (color, w kg, desc): WATER 0.5, BOTTLE 0.3, RATION 0.4, BAG 1.2, HERBS 0.1,
+  MAG 0.3, KIT 0.6, KNIFE 0.2, LIGHTER 0.02.
+START_ITEMS: grid index -> item name (10 items at setup).
+RECIPES: {result, desc, needs=[[name, amount, consumed], ...]}. consumed false = tool.
+  KIT: 2 HERBS + KNIFE (tool). WATER: BOTTLE + LIGHTER (tool). RATION: 2 HERBS + WATER.
+Slot states: normal (SLOT_BG + LINE), grabbed (darker fill, ACCENT 2px), drop target
+  (drop_hi, HOVER_BG + ACCENT 2px), pad cursor (only while a pad is in use).
+Footer key chips:
+  Keyboard items: Drag Move, Right-click Options, Q / E Tabs, 1-6 Hotbar, Tab Close
+  Keyboard craft: Up/Down Choose, Enter Craft, Q / E Tabs, Tab Close
+  Pad items:      D-pad Move, A Grab, X Drop, Y Options, LB / RB Tabs, B Close
+  Pad craft:      D-pad Choose, A Craft, LB / RB Tabs, B Close
+Animations: card slides in from the right (quint) and fades; slots of the active category
+  fade in row by row (_cascade); tab pops on change; view fades; slots wobble on swap; the
+  dragged item flies from source to target (_fly_swap, ghost icon, FLY_TIME 0.34);
+  the drag preview is a small card with icon and name that pops in; drop-to-world shrinks
+  the icon and flashes the slot.
+Context menu: right-click a slot, or Y with a pad on the cursor slot. "Drop to ground".
+Drop: drop_slot(idx) creates the pickup 0.9 m ahead of the player (_spawn_drop); toast
+  "Dropped (ITEM)". Used by the inventory and by the hotbar G / Y drop.
+Crafting: _craft_selected checks ingredients and free space, consumes non-tool items,
+  adds the result with add_item (fills the first empty slot, which may be a hotbar cell).
 
-5. UI (ui.gd) - CURRENT STATE
------------------------------
-setup(p): load settings, crosshair, HUD, inventory, set_vitals, pause, context
-menu, find WorldEnvironment and DirectionalLight3D in parent, apply graphics,
-apply HUD flags, build version label LAST (draws above everything), layout.
+Public functions called by ui.gd: setup, add_item, toggle, place, step, handle_input,
+handle_mouse, refresh_hints, has_ctx, close_ctx. Also hot_item(i) used by hotbar.gd, and
+drop_slot(idx) used by hotbar.gd.
 
-Public API:
-  - set_vitals(hp, shield): updates the health and shield bars in the inventory.
-    Clamped to max_health 100 and max_shield 100. Not yet connected to any damage
-    system; the owner must call it when HP/shield change.
+8. HEALTH AND SHIELD (health_hud.gd)
+------------------------------------
+Bottom-left in game (BOTTOM_GAP 70 above the bottom edge, LEFT_GAP 24).
+Inventory open: moves to the top-left (TOP_GAP 24) and scales to 80% (COMPACT_SCALE).
+  The move and the scale are tweened together (set_compact).
+Two rows: SHIELD (blue-grey) above HEALTH (muted red). Each row: small title, value,
+  thin bar (190 x 5). Bars ease toward the target value (VitalBar).
+Numbers have a black outline (OUTLINE_SIZE 4, OUTLINE_COL alpha 0.85).
+Damage punches the value label. Health below 25 pulses its number colour (update()).
+Public API: set_vitals(hp, shield) (clamped to 100), set_compact(on), update(delta),
+  layout(vp). Health and shield are not yet connected to any damage system.
 
-HUD (unchanged): vignette shader (fatigue), blur overlay (screen shader, shown only
-while a menu is open, fades over 0.35s), stamina bar (only while sprinting),
-state label bottom-left, optional FPS top-right, pickup prompt above center
-("F - Grab (ITEM)" or "X - Grab (ITEM)" with a pad), toast top-left
-("Picked up (ITEM)" / "Dropped (ITEM)" / "Inventory full"), version bottom-right.
-
-INVENTORY (TAB) - REWRITTEN:
-  Floating card, INV_WIDTH 520, INV_ALPHA 0.8 (20% transparent), 1px border with
-  a soft shadow. INV_MARGIN 20 from the right edge. Height = content height,
-  centred vertically (_place_inv). Slides in from the right.
-  Layout, top to bottom:
-    - Title "INVENTORY" and total weight ("x.x kg")
-    - HEALTH and SHIELD bars with values (vitals are back under the title)
-    - Rule, then tab bar: bumper "Q" / "E" (LB / RB with a pad), four category
-      tabs with black-and-white icons (BAG, KIT, MAG, BOTTLE from SECTIONS),
-      active tab has a 2px underline and a pop animation on change
-    - Row: category name (left) and "used / total" slot count (right)
-    - Grid of the active category (one grid per category, only one visible)
-    - Detail card: icon (44px), name, weight, short description (ITEM_DB "desc").
-      Shows "EMPTY" for empty slots. "grabbed" is prefixed when a slot is held.
-    - Rule, then footer: key chips (small boxes with a key name and a label),
-      rebuilt only when pad/keyboard mode changes. Keyboard: Drag, Right-click,
-      Q, E, Tab. Pad: A, X, Y, LB, RB, B.
-  SECTIONS (cols x rows, icon): CAMPING BACKPACK 6x3 (BAG), TACTICAL RIG 4x2 (KIT),
-  POCKETS 4x1 (MAG), POUCH 4x1 (BOTTLE). Slot size 62, gap 6. Slots have no
-  text labels any more (the detail card shows the name). Slot padding is 7 px
-  (_slot_box) so icons do not touch the border.
-  Slot states: normal (SLOT_BG + LINE border), selected (grabbed, ACCENT border 2px),
-  cursor (pad cursor or hover, HOVER_BG + ACCENT border 2px).
-  Hovering a slot with the mouse updates the detail card (_peek).
-  Pad: D-pad moves the cursor (_pulse_cursor bumps the slot), A grabs/places,
-  X drops the cursor item, Y opens the context menu next to the cursor
-  (or closes it), B cancels a grab, closes the menu, or closes the inventory.
-  LB/RB or Q/E switch category with a slide/fade animation.
-  Interactions with mouse:
-    - drag slot to slot = swap
-    - drag and release outside the card = drop into the world
-    - right-click slot = context menu with the item name (lowercase) and "Drop to ground"
-  Animations on open: card slides in with a quint ease, header/vitals/tabs/detail/
-  footer fade in one after another, slots of the active category fade in row by row.
-  On close: slides out and hides.
-  Drop feedback: toast "Dropped (ITEM)" with the key to pick it up again, and the
-  dropped slot flashes its border for 0.5s (_flash_slot).
-  ITEM_DB (color, w = weight kg, desc): WATER 0.5, BOTTLE 0.3, RATION 0.4, BAG 1.2,
-  HERBS 0.1, MAG 0.3, KIT 0.6, KNIFE 0.2, LIGHTER 0.02.
-
-Pause menu (Esc / Start), DayZ-style (unchanged):
-  Dim shader over the world. Left column: "PAUSED" (18px) with a 1px rule, then a
-  vertical list of flat text buttons RESUME, SETTINGS, GRAPHICS, QUIT (15px).
-  Hover/focus = lit bar on the left edge (_lit_box). Entries slide in on open.
-
-SETTINGS (from pause -> SETTINGS) - REWRITTEN:
-  Right-side page, 760px wide, slides in from the left.
-  Title "SETTINGS", a row of flat tab labels (DISPLAY, GAMEPLAY, CONTROLS, AUDIO,
-  INTERFACE) with an accent underline on the active one.
-  ONE continuous scroll (the open request is DONE): all sections live in one
-  ScrollContainer (_scroll_box, set_scroll / set_box). Each section has a muted
-  title (_add_section, recorded in set_heads).
-  Tabs jump to their section (_scroll_to_section, animated tween). Scrolling by hand
-  updates the active tab (_sync_settings_tab, skipped while a jump is running).
-  Rows (_row) have a label on the left and a field on the right, with a 1px divider.
-  Field types:
-    - _choice_field: text button "<    value    >". Click or left/right cycles.
-    - _toggle_field: "ON"/"OFF" button.
-    - _slider_field: HSlider with square grabber + value label.
+9. PAUSE AND SETTINGS (pause_settings.gd)
+-----------------------------------------
+Pause menu: "PAUSED" with a 1px rule, then flat buttons RESUME, SETTINGS, GRAPHICS,
+QUIT. Entries slide in on open (play_intro).
+Settings page: half the screen (page_w = max(480, half viewport)). Title, then tabs
+  DISPLAY, GAMEPLAY, CONTROLS, AUDIO, INTERFACE, CROSSHAIR (2px accent underline on the
+  active one). ONE continuous scroll for all sections with a right gutter (22 px).
+  Tabs jump to their section; scrolling by hand updates the tab.
   Sections:
-    DISPLAY: display mode, VSync, FPS cap, show FPS, field of view
-    GAMEPLAY: mouse sensitivity, invert mouse Y, toggle crouch, head bob, camera shake
-    CONTROLS: stick look speed, stick deadzone, controller rumble
-    AUDIO: master volume, mute when unfocused
-    INTERFACE: crosshair, stamina bar, state label, vignette, menu blur
-  BACK button at the bottom.
+    DISPLAY: Display mode, VSync, FPS cap, Show FPS, Hide FPS in menus, Field of view
+    GAMEPLAY: Mouse sensitivity, Invert mouse Y, Toggle crouch, Head bob, Camera shake
+    CONTROLS: Stick look speed, Stick deadzone, Controller rumble
+    AUDIO: Master volume, Mute when unfocused
+    INTERFACE: Stamina bar, State label, Vignette, Menu blur
+    CROSSHAIR: live preview (a crosshair.gd instance from ui.new_crosshair()), then
+      Show crosshair, Style (Plus, Dot, Circle, Plus + Dot), Color (White, Green, Cyan,
+      Yellow, Red), Length, Thickness, Gap, Opacity (10-100%), Outline. Works with pad.
+  BACK at the bottom.
+Graphics page: Quality, Shadows, Anti-aliasing, Render scale, SSAO, Glow / bloom,
+  Brightness. BACK at the bottom.
+Focus vs hover: focus (lit bar) appears only after arrows / D-pad. Mouse movement clears
+  it (on_mouse_moved). Hover uses the button's hover style and never touches the base.
+Helpers: fmt(key, value), refresh_control(key), cycle(key, options, dir).
 
-GRAPHICS (from pause -> GRAPHICS): same page layout, one scroll area (_scroll_box).
-  Quality, shadows, anti-aliasing (MSAA), render scale, SSAO, glow/bloom, brightness.
+10. CROSSHAIR (crosshair.gd + settings)
+---------------------------------------
+Keys in ui.settings: crosshair (bool), xh_style 0-3, xh_color 0-4, xh_length, xh_thick,
+xh_gap, xh_opacity (0.1-1.0), xh_outline (bool). Defaults: style 0, color 0, length 6,
+thick 2, gap 3, opacity 1.0, outline true.
+ui.new_crosshair() creates a crosshair.gd instance and registers it in crosshair_views;
+ui._redraw_crosshairs() redraws every registered view when an xh_* setting changes.
+The in-game crosshair is hidden while a menu is open.
 
-Controls registry: ctl_refs[key] = control; value_labels[key] = label.
-_refresh_control(key) syncs a control to settings. _set_option(key, value) saves
-to user://settings.cfg (section [settings]) and calls _apply(key).
-_load_settings runs before UI nodes exist; _apply must nil-check UI nodes.
-
-Pad/keyboard navigation in menus (unchanged): _poll_nav reads ui_* axes with a
-repeat timer (0.28s first, 0.1s repeat). _nav_items collects visible buttons/sliders
-in the current page. _refresh_focus highlights the focused control (_set_focus) and
-calls ensure_control_visible on its ScrollContainer (_reveal).
-
-Pickups (unchanged logic, updated UI calls):
-  _nearest_pickup: GRAB_RANGE 2.4m over group "pickups".
-  _try_pickup: first empty slot -> pop animation -> _sync_inv -> collect -> toast.
-  Full inventory -> toast "Inventory full".
-  _drop_slot -> _spawn_drop (RigidBody3D, 0.9m ahead, kicked forward) -> slot fades out.
-  Rumble on pickup/drop if settings.rumble is true.
-
-Palette constants (ui.gd): PANEL, PANEL_SOFT, SLOT_BG, HOVER_BG, FIELD_BG, LINE,
-  LINE_SOFT, TEXT (paper white), MUTED, ACCENT (warm light grey), BAR_FILL, BAR_FULL,
-  HEALTH_COL (muted red-brown, health bar only), SHIELD_COL (muted blue-grey).
-  Helpers: _flat, _panel_box (equal margins), _slot_box (slot padding), _lit_box,
-  _field_style, _label, _rule, _pad, _square_tex, _flat_btn, _set_base, _style_scrollbar.
-  Shaders: VIG_SHADER, DIM_SHADER (no tint), BLUR_SHADER.
-  Inventory helpers: _key_chip (footer key box), _bumper (Q/E box),
-  _make_tab_button, _style_tabs, _pop_tab, _set_category(i, dir),
-  _build_detail, _update_detail, _sync_inv (weight, count, detail),
-  _cat_ids, _inv_move, _inv_accept, _ensure_cursor, _place_inv,
-  _open_ctx_cursor, _flash_slot, _peek, _pulse_cursor.
-
-6. SETTINGS KEYS (settings dict, persisted) - unchanged
---------------------------------------------------------
-display 0 (0 windowed, 1 exclusive fullscreen, 2 fullscreen), vsync true, fps 0
-(0 = unlimited), show_fps false, fov 74, sens 1.0, invert_y false, crouch_toggle
-false, head_bob 1.0, cam_shake 1.0, pad_sens 1.0, pad_deadzone 0.2, rumble true,
-volume 1.0, mute_unfocused false, crosshair true, show_bar true, show_state true,
-vignette 1.0, menu_blur true, quality 2, shadows 2, msaa 0, render_scale 1.0,
-ssao true, glow true, brightness 1.0.
-
-_apply(key) pushes values to player (mouse_sensitivity = sens*0.0018, invert_y,
+11. SETTINGS KEYS (ui.gd settings dict, persisted in user://settings.cfg)
+--------------------------------------------------------------------------
+display 0 (0 windowed, 1 exclusive fullscreen, 2 fullscreen), vsync true, fps 0 (0 =
+unlimited), show_fps false, hide_fps_menus true, fov 74, sens 1.0, invert_y false,
+crouch_toggle false, head_bob 1.0, cam_shake 1.0, pad_sens 1.0, pad_deadzone 0.2,
+rumble true, volume 1.0, mute_unfocused false, crosshair true, xh_* (section 10),
+show_bar true, show_state true, vignette 1.0, menu_blur true, quality 2, shadows 2,
+msaa 0, render_scale 1.0, ssao true, glow true, brightness 1.0.
+_apply(key) pushes values to player (mouse_sensitivity = sens * 0.0018, invert_y,
 base_fov, crouch_toggle, head_bob, cam_shake, pad_sens, pad_deadzone), window mode,
-vsync, Engine.max_fps, AudioServer bus 0, graphics (_apply_graphics), HUD flags.
+vsync, Engine.max_fps, AudioServer bus 0, graphics, HUD flags, crosshair redraw.
 
-Note: _apply sets player.base_fov from settings["fov"] (default 74). This overrides
-the player.gd default, so the FOV slider keeps working.
+12. UI CORE (ui.gd)
+-------------------
+setup(p): see the load order in section 2.
+Input routing (_input), in this order:
+  1. pad_mode / mouse-moved detection (mouse moves call pause.on_mouse_moved()).
+  2. pause_menu: closes the context menu, or the inventory, or goes back a page, or
+     toggles pause.
+  3. inventory action (Tab / Back): toggles the inventory when pause is closed.
+  4. if inv.open: inv.handle_input(event), then mouse buttons to inv.handle_mouse.
+  5. elif pause.open: pause.handle_input(event).
+  6. else: hotbar.handle_input(event) (1-6, LB/RB, wheel, G / Y drop), then interact
+     (F / X) picks up the nearest pickup within GRAB_RANGE 2.4 m.
+menus_changed(): sets player.set_menus_open, the blur, the hotbar mode (HB_GAME,
+  HB_INVENTORY, HB_PAUSE), health_hud.set_compact(inv.open), FPS visibility.
+Navigation repeat: _poll_axes (NAV_FIRST 0.28s, NAV_REPEAT 0.1s) feeds inv.step or
+  pause.step every frame.
+HUD: vignette shader (fatigue), blur shader (shown only while a menu is open, 0.35s
+  fade), stamina bar (only while sprinting, placed above the hotbar), state label
+  bottom-left, FPS top-right, pickup prompt above centre, toast top-left (slides in,
+  holds 2.8s, slides out), version bottom-right.
+FPS: shown when show_fps and not (hide_fps_menus and a menu is open).
+Pickups: _nearest_pickup over group "pickups"; _try_pickup calls inv.add_item and
+  pk.collect(); full inventory -> toast "Inventory full".
+Static style helpers (ui.gd, used through UI.* by the subscripts):
+  flat(bg, border, bw, pad_x)         square StyleBoxFlat
+  panel_box(bg, border, bw, m)        same with equal padding
+  lit_box(bg, pad_x)                  lit bar on the left (focus / hover)
+  field_style()                       settings field box
+  label(text, size, color)            Label, mouse ignored
+  rule(color)                         1px divider
+  margin(l, t, r, b)                  MarginContainer
+  square_tex(color, w, h)             solid texture (slider grabber)
+  set_base(button, style)             stores the base style in meta "base_style"
+  set_focus_visual(button, on)        lit bar on / restores base style (focus only)
+  flat_btn(text, callable, min_size, font_size, pad_x)
+  key_chip(text, round_keys)          key cap: square for keyboard, round for pad
+  style_scrollbar(vscrollbar)
+Palette: PANEL, PANEL_SOFT, SLOT_BG, HOVER_BG, FIELD_BG, LINE, LINE_SOFT, TEXT, MUTED,
+  ACCENT, BAR_FILL, BAR_FULL. Shaders: VIG_SHADER, DIM_SHADER, BLUR_SHADER.
+Hotbar modes: HB_GAME 0, HB_INVENTORY 1, HB_PAUSE 2 (same values as MODE_* in hotbar.gd;
+  duplicated on purpose to avoid a cyclic preload).
 
-7. KNOWN CONVENTIONS / GOTCHAS
-------------------------------
-- main.gd: only ONE _setup_input_map (duplicate = parse error).
-- Untyped vars on purpose: player, items, pickups, nav_current, focused. Do not add
-  strict types without checking.
-- set_pressed() emits toggled in Godot 4, so setting button_pressed saves settings.
-  Use set_value_no_signal for sliders when refreshing from code.
-- hint_screen_texture blur: blur_rect must be added before the menus in the CanvasLayer.
+13. KNOWN CONVENTIONS / GOTCHAS
+-------------------------------
+- Cyclic preload is an error. ui.gd must not preload its subscripts; subscripts preload
+  ui.gd. Load subscripts with load(PATH).new() from ui.gd.
+- Untyped variables (ui, inv, pause, hotbar, health_hud, player). With `var x := ...` on
+  a value from an untyped variable, Godot reports "Cannot infer the type". Write the type:
+  `var tw: Tween = ui.create_tween()`, `var p: Panel = hb.panel_at(i)`.
+- Duplicate function names in one script are a parse error. Ctrl+F before adding one.
+- Removing or renaming a @export in ui.gd breaks the Inspector values. Items are read
+  through get("<name>_model") and friends (ui.get_item_model).
+- RefCounted subscripts do not appear in the Inspector. Their settings live in ui.
+- set_pressed() emits toggled. Use set_value_no_signal for sliders from code.
+- Blur: blur_rect is added before the menus in the CanvasLayer.
 - The version label is the LAST child of ui so it draws above the pause dim.
-- Callable-based buttons: _flat_btn(text, cb, min_size, font_size, pad). Pass
-  Callable() and connect `pressed` manually when the callback needs a lambda.
-- Do not use browser storage concepts (localStorage). This is a Godot project.
-- Friendly English UI text. Keep button labels uppercase in menus, sentence case
-  in settings rows.
-- Inventory card height is measured with get_combined_minimum_size() in _place_inv.
-  It is called again once after open (call_deferred) so the card stays centred.
-- Category grids keep a fixed height (tallest grid) so the card does not jump when
-  switching tabs.
-- Detail description uses clip_text, not autowrap. Autowrap made the card grow
-  past the screen in an earlier version.
-- Tween scale pivot must be set before scaling (pivot_offset = size * 0.5).
-- Items on slots do not show text. Names appear in the detail card.
-- Inventory uses Q/E and LB/RB for tabs; lean uses the same keys (see section 3).
+- Tween scale pivot must be set before scaling (pivot_offset = size * 0.5). Panels in the
+  hotbar set their pivot in hotbar.setup.
+- Tween.is_running() is used in hotbar.layout to avoid fighting the slide animation.
+- hotbar.active can be NONE (-1). Any code that indexes by it must check first.
+- INV_WIDTH in inventory.gd and CARD_W in hotbar.gd must stay equal. Same for the grid
+  size: the 6-column grid must fit in INV_WIDTH minus the card's side margins.
+- Keyboard vs pad: pad_mode flips in ui._input. Footer chips and key labels read it.
+- Tween on a freed node: pickup.gd collect() animates _visual(), not a fixed child,
+  because the model swap removes the cube (this caused a "set_ease on null" error).
+- UI text: English. Buttons uppercase in menus, sentence case in settings rows.
+- Friendly English UI text, no emojis.
 
-8. OPEN ITEMS / NEXT STEPS
---------------------------
-- Run the current ui.gd, player.gd and item_icons.gd in Godot and fix any errors.
-  Likely spots to check: Button icon properties (expand_icon, icon_alignment,
-  icon_max_width theme constant), HFlowContainer child removal in _update_hint,
-  Tween on nodes that are freed, and call_deferred("_place_inv", false).
-- Connect set_vitals() to a real health/shield system (damage, regen).
-- Context menu is not reachable with the pad from the category tabs; only from a
-  grid slot (Y).
-- Bodycam realism: the owner wants a more realistic handheld/bodycam feel. Camera
-  motion is now ported from the other project; further polish is open.
-- Possible later: item use/eat actions, stacking, weight limit, inventory save/load,
-  audio buses per category, real item models instead of cubes, more item icons.
-- Mouse look is unsmoothed now. If it feels too sharp, add smoothing back in
-  _apply_look or lower sway_amount.
-- Rename RED_* constants if still present anywhere (palette changed to neutral tones).
+14. OPEN ITEMS / NEXT STEPS
+---------------------------
+- Run ui.gd, hotbar.gd, health_hud.gd, inventory.gd, pause_settings.gd, crosshair.gd,
+  pickup.gd, main.gd and player.gd in Godot and fix any errors. Likely spots: Button icon
+  properties (expand_icon, icon_alignment, icon_max_width), HFlowContainer child removal
+  in footer updates, Tween on freed nodes, call_deferred("_settle", vp),
+  Tween.is_running().
+- Check that the inventory card, the sliding hotbar, the sprint bar and the compact
+  health do not overlap at small window sizes (BOTTOM_GAP, CELL, CARD_GAP in hotbar.gd;
+  COMPACT_SCALE and TOP_GAP in health_hud.gd). Below roughly 800 px wide, the hotbar in
+  inventory mode may overlap the card. Fix: reduce CELL or raise CARD_GAP.
+- Verify the new card size: the grid fits, the info line text is not cut, and the card
+  is 70% opaque (INV_ALPHA 0.7). If the text is cut, shorten ITEM_DB descriptions.
+- Verify: hover on every pause button; RESUME not highlighted on open; FPS hides with the
+  inventory or pause; key chips round with a pad and square with keyboard; models appear
+  for dropped items; drag from the grid onto a hotbar cell flies and swaps; shift + click
+  moves between backpack and hotbar; 1-6 with a grabbed item places it; pressing an
+  equipped key unequips it; G / Y drops the equipped item; crosshair preview updates live
+  and works with the pad.
+- Connect set_vitals() to a real health / shield system (damage, regen).
+- Context menu is reachable with the pad from a grid or hotbar slot (Y), not from the tabs.
+- Mouse look is unsmoothed. If it feels too sharp, add smoothing in _apply_look or lower
+  sway_amount.
+- Possible later: item use / eat actions, stacking, weight limit, inventory save/load,
+  audio buses per category, more recipes, more item icons.
+- pickup.gd: the cube is only replaced when a model is set in the UI groups. Without a
+  model the cube is the visual, and collect() animates it.
+- Delete item_model_data.gd (obsolete).
 
-9. CHANGE LOG (this session)
-----------------------------
-- item_icons.gd: rewritten with two-tone shading and a thinner outline. Added
-  get_rail_icon(), black and white and inset, 90% opacity.
-- ui.gd: inventory rebuilt (see section 5). Settings page now one continuous scroll.
-  Inventory card made 80% opaque with shadow and margin. Slot names removed, detail
-  card added. Tabs moved to the top. Footer key chips added. Drop toast and flash added.
-  Context menu opens from the pad (Y).
-- player.gd: camera system ported from script_completo_player_.gd (other project).
-  Lean no longer disabled while sprinting. Old lean raycast and smoothing removed.
-  Movement, stamina, crouch and slide physics unchanged.
+15. CHANGE LOG (latest sessions)
+--------------------------------
+- inventory.gd: card narrower (INV_WIDTH 480 -> 400), more transparent (INV_ALPHA 0.8 ->
+  0.7), grid slots smaller (SLOT_SIZE 56 -> 52) so the 6-column grid fits.
+- hotbar.gd: CARD_W 480 -> 400 so the hotbar placement matches the narrower card.
+- main.gd: new action "drop" (G / Y).
+- hotbar.gd: G / Y drops the equipped item (inv.drop_slot) and unequips the slot.
+- pickup.gd: collect() animates the visible part through _visual(). Fixes the
+  "Cannot call method 'set_ease' on a null value" error after a model replaces the cube.
+- hotbar.gd: equip / unequip. Pressing the key of the equipped slot sets active = NONE.
+  Wheel and LB / RB from NONE go to slot 1 or 6. The name label shows only when equipped.
+  name_label sits higher (34 px above the bar) so it does not cover the sprint bar.
+- ui.gd: stamina bar placed above the hotbar (_place_stamina) and kept there every frame
+  and in _layout. Hotbar update, health layout and stamina placement run in that order.
+- health_hud.gd: moves to the top-left and shrinks to 80% while the inventory is open
+  (set_compact, tweened together). Numbers have a black outline.
+- inventory.gd: shift + click quick move between backpack and hotbar (_quick_move),
+  with the fly animation. Right-click still opens the context menu.
+- Earlier: hotbar.gd new (6 cells, modes, slide). inventory.gd hotbar row removed from the
+  card; hotbar cells bound as inventory slots; drag onto a hotbar cell flies and swaps; pad
+  cursor reaches the hotbar. health_hud.gd simplified. ui.gd builds the subsystems in order
+  health_hud, hotbar, inventory (binds hotbar), pause. Item models are per-item groups on
+  the UI node. Crosshair editor added (pause -> SETTINGS -> CROSSHAIR). crosshair.gd new.
+  main.gd: lean on the D-pad, hotbar keys 1-6 and LB / RB, tabs Q / E and LB / RB; the UI
+  node is found by name "UI" or created by code.
+- Obsolete: item_model_data.gd.
 
-10. HOW TO WORK WITH THIS PROJECT (for the next AI)
---------------------------------------------------
-- Ask for current file contents when unsure: the owner edits files in Godot.
-  The owner uploads files in /mnt/user-data/uploads. Read them with the view tool
-  before answering. Do not assume a file is missing.
-- If a change touches many functions in ui.gd or player.gd, give the full file.
-  Otherwise give clearly marked function replacements with exact names.
-- Keep the owner's style: short comments, human-sounding, no emojis, existing
-  "# ---------- X ----------" section banners.
-- Keep Godot 4 API names (set_meta/get_meta, tween_method, Input.get_axis,
-  ScrollContainer.ensure_control_visible, set_value_no_signal).
-- Verify every change against the Godot error panel the owner pastes back.
-- Ask before big visual redesigns. Owner gives reference images; adapt them to the
-  field palette, do not copy them.
+16. HOW TO WORK WITH THIS PROJECT (for the next AI)
+---------------------------------------------------
+- Read uploaded files with the view tool before answering. Do not assume they are missing.
+- If a change touches many functions in a file, give the full file. Otherwise give clearly
+  marked replacements with exact names, and say which functions to delete.
+- Before giving a replacement, check the target file for duplicate function names and for
+  cyclic preloads.
+- Keep the owner's style: short comments, human-sounding, no emojis, the existing
+  "# ---------- X ----------" banners.
+- Verify every change against the Godot error panel or the screenshot the owner pastes.
+- Ask before big visual redesigns. Adapt reference images to the field palette.
