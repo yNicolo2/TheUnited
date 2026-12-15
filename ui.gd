@@ -1,10 +1,9 @@
 extends CanvasLayer
-# Core UI for the player: HUD, prompt, toast, blur and settings storage.
+# Core UI for the player: HUD, vitals, prompt, toast, blur and settings storage.
 # The inventory (inventory.gd) and the pause / settings pages (pause_settings.gd)
 # are built from here and receive this node as "ui".
 
 const SETTINGS_FILE: String = "user://settings.cfg"
-const VERSION_TEXT: String = "0.0.1 ALPHA"
 const GRAB_RANGE: float = 2.4
 const BLUR_STRENGTH: float = 2.6
 const TOAST_X: float = 28.0
@@ -12,6 +11,8 @@ const TOAST_HIDE_X: float = -420.0
 const TOAST_Y: float = 28.0
 const NAV_FIRST: float = 0.28
 const NAV_REPEAT: float = 0.1
+const VIT_WIDTH: float = 240.0
+const LOW_HEALTH: float = 25.0
 const INVENTORY_SCRIPT: String = "res://Scripts/inventory.gd"
 const PAUSE_SCRIPT: String = "res://Scripts/pause_settings.gd"
 
@@ -28,6 +29,8 @@ const MUTED: Color = Color(0.52, 0.53, 0.5)
 const ACCENT: Color = Color(0.8, 0.78, 0.7)
 const BAR_FILL: Color = Color(0.78, 0.78, 0.75)
 const BAR_FULL: Color = Color(0.5, 0.5, 0.48)
+const HEALTH_COL: Color = Color(0.62, 0.36, 0.33)
+const SHIELD_COL: Color = Color(0.42, 0.56, 0.62)
 
 const VIG_SHADER: String = """
 shader_type canvas_item;
@@ -66,6 +69,12 @@ void fragment() {
 	COLOR = vec4(acc / wsum * 0.9, a);
 }
 """
+
+@export_group("Versión")
+@export var version_text: String = "0.0.1 ALPHA"
+
+@export_group("Objetos al tirar")
+@export var item_models: Array[ItemModelData] = []
 
 var player
 var main_viewport: Viewport
@@ -106,10 +115,19 @@ var pause               # pause_settings.gd instance
 var ready_ui: bool = false
 var pad_mode: bool = false
 
+# vitals: the values come from set_vitals(); the bars animate toward them
 var health: float = 100.0
 var shield: float = 62.0
 var max_health: float = 100.0
 var max_shield: float = 100.0
+var shown_hp: float = 100.0
+var shown_sh: float = 62.0
+var vit_time: float = 0.0
+var vit_box: VBoxContainer
+var hp_bar: ProgressBar
+var hp_val: Label
+var sh_bar: ProgressBar
+var sh_val: Label
 
 var stamina_target: float = 100.0
 var bar_alpha: float = 0.0
@@ -152,7 +170,7 @@ func setup(p) -> void:
 
 	_load_settings()
 	_build_crosshair()
-	_build_hud()            # includes the blur, so it sits below the menus
+	_build_hud()            # includes vitals and blur, so the blur sits above the HUD
 
 	var inv_script = load(INVENTORY_SCRIPT)
 	inv = inv_script.new()
@@ -170,11 +188,19 @@ func setup(p) -> void:
 	ready_ui = true
 	_layout()
 
-# ---------- VITALS (llamar desde el sistema de vida) ----------
-# Stored only. The inventory no longer shows health or shield.
+# ---------- VITALS (call from the damage / regen system) ----------
+# Health and shield are shown bottom-left. Bars animate; the numbers update at once.
 func set_vitals(hp: float, sh: float) -> void:
+	var old_hp: float = health
+	var old_sh: float = shield
 	health = clampf(hp, 0.0, max_health)
 	shield = clampf(sh, 0.0, max_shield)
+	if hp_bar == null:
+		return
+	if health < old_hp:
+		_flash_bar(hp_bar)
+	if shield < old_sh:
+		_flash_bar(sh_bar)
 
 # ---------- INPUT ----------
 func _input(event: InputEvent) -> void:
@@ -274,6 +300,8 @@ func _process(delta: float) -> void:
 	if player == null or not ready_ui:
 		return
 
+	_update_vitals(delta)
+
 	var want_bar: float = 1.0 if (player.is_sprinting and bool(settings["show_bar"])) else 0.0
 	bar_alpha = lerpf(bar_alpha, want_bar, 8.0 * delta)
 	stamina_bar.modulate.a = bar_alpha
@@ -325,6 +353,7 @@ func _layout() -> void:
 	crosshair_h.position = Vector2(c.x - 8.0, c.y - 1.0)
 	crosshair_v.position = Vector2(c.x - 1.0, c.y - 8.0)
 	stamina_bar.position = Vector2(vp.x / 2.0 - 120.0, vp.y - 60.0)
+	vit_box.position = Vector2(28.0, vp.y - 160.0)
 	state_label.position = Vector2(28.0, vp.y - 48.0)
 	fps_label.position = Vector2(vp.x - 120.0, 14.0)
 	prompt_label.position = Vector2(c.x - 210.0, c.y + 70.0)
@@ -358,6 +387,8 @@ func _build_hud() -> void:
 	vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(vignette)
+
+	_build_vitals()
 
 	# blur sits above the world and HUD, below the menus
 	blur_mat = ShaderMaterial.new()
@@ -426,8 +457,79 @@ func _build_hud() -> void:
 	tv.add_child(toast_title)
 	tv.add_child(toast_hint)
 
+# shield above, health below, bottom-left
+func _build_vitals() -> void:
+	vit_box = VBoxContainer.new()
+	vit_box.add_theme_constant_override("separation", 10)
+	vit_box.custom_minimum_size = Vector2(VIT_WIDTH, 0)
+	vit_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(vit_box)
+
+	var sh_parts: Dictionary = _vital_block("SHIELD", SHIELD_COL, 5, 13)
+	vit_box.add_child(sh_parts["box"])
+	sh_bar = sh_parts["bar"]
+	sh_val = sh_parts["val"]
+
+	var hp_parts: Dictionary = _vital_block("HEALTH", HEALTH_COL, 9, 18)
+	vit_box.add_child(hp_parts["box"])
+	hp_bar = hp_parts["bar"]
+	hp_val = hp_parts["val"]
+
+	shown_hp = health
+	shown_sh = shield
+
+# one vital: title and value on a row, bar below. returns {"box", "bar", "val"}
+func _vital_block(title: String, col: Color, bar_h: int, value_size: int) -> Dictionary:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var head := HBoxContainer.new()
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var t := label(title, 10, MUTED)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var v := label("", value_size, TEXT)
+	head.add_child(v)
+	box.add_child(head)
+
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.min_value = 0.0
+	bar.max_value = 100.0
+	bar.custom_minimum_size = Vector2(VIT_WIDTH, bar_h)
+	bar.add_theme_stylebox_override("background", flat(Color(0, 0, 0, 0.45), LINE, 1))
+	bar.add_theme_stylebox_override("fill", flat(col))
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(bar)
+	return {"box": box, "bar": bar, "val": v}
+
+# short light-up on a bar when it takes damage
+func _flash_bar(bar: ProgressBar) -> void:
+	bar.modulate = Color(1.6, 1.6, 1.6)
+	var tw: Tween = create_tween()
+	tw.tween_property(bar, "modulate", Color.WHITE, 0.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+# runs every frame: bars ease toward the real values, numbers jump to them
+func _update_vitals(delta: float) -> void:
+	if hp_bar == null:
+		return
+	vit_time += delta
+	var k: float = 1.0 - exp(-9.0 * delta)
+	shown_hp = lerpf(shown_hp, health, k)
+	shown_sh = lerpf(shown_sh, shield, k)
+	hp_bar.value = shown_hp / maxf(max_health, 1.0) * 100.0
+	sh_bar.value = shown_sh / maxf(max_shield, 1.0) * 100.0
+	hp_val.text = str(roundi(health))
+	sh_val.text = str(roundi(shield))
+	# low health: the number breathes slowly
+	if health <= LOW_HEALTH:
+		hp_val.modulate.a = 0.55 + 0.45 * absf(sin(vit_time * 5.0))
+	else:
+		hp_val.modulate.a = 1.0
+
 func _build_version() -> void:
-	version_label = label(VERSION_TEXT, 11, Color(0.85, 0.87, 0.9, 0.45))
+	version_label = label(version_text, 11, Color(0.85, 0.87, 0.9, 0.45))
 	version_label.size = Vector2(136, 20)
 	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(version_label)
@@ -473,6 +575,13 @@ func rumble(weak: float, strong: float, secs: float) -> void:
 		return
 	for pad in Input.get_connected_joypads():
 		Input.start_joy_vibration(pad, weak, strong, secs)
+
+# returns the 3D model entry set in the Inspector (item_models) for an item name, or null
+func get_item_model(item_name: String) -> ItemModelData:
+	for m in item_models:
+		if m != null and m.item_name == item_name:
+			return m
+	return null
 
 # ---------- PICKUPS Y PROMPT ----------
 func _nearest_pickup():
@@ -611,7 +720,7 @@ func _apply(key: String) -> void:
 		"quality", "shadows", "msaa", "render_scale", "ssao", "glow", "brightness":
 			_apply_graphics()
 
-# ---------- SHARED STYLE HELPERS (used by inventory.gd and pause_settings.gd) ----------
+# ---------- SHARED STYLE HELPERS (used by inventory.gd and pause_settings.gd through UI.*) ----------
 static func flat(bg: Color, border: Color = Color(0, 0, 0, 0), bw: int = 0, pad_x: int = 0) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
