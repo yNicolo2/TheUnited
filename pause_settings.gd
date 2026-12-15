@@ -1,15 +1,17 @@
 extends RefCounted
-# Pause menu (RESUME / SETTINGS / GRAPHICS / QUIT) and its settings and graphics pages.
+# Pause menu (RESUME / SETTINGS / GRAPHICS / QUIT), the settings pages and the graphics page.
 # Built by ui.gd. Values come from ui.settings and are written with ui.set_option().
 # Focus (the lit bar for arrows / pad) only appears after a nav input.
 # Moving the mouse clears it, so the mouse hover stays clean.
 
 const UI := preload("res://Scripts/ui.gd")
 
-const SCROLL_GUTTER: int = 22          # space between the text and the scrollbar
+const SCROLL_GUTTER: int = 22
 const MIN_PAGE_WIDTH: float = 480.0
-const PAGE_SHARE: float = 0.5          # the page takes half the screen width
-const SETTING_TABS: Array = ["DISPLAY", "GAMEPLAY", "CONTROLS", "AUDIO", "INTERFACE"]
+const PAGE_SHARE: float = 0.5
+const SETTING_TABS: Array = ["DISPLAY", "GAMEPLAY", "CONTROLS", "AUDIO", "INTERFACE", "CROSSHAIR"]
+const CROSSHAIR_STYLES: Array = ["Plus", "Dot", "Circle", "Plus + Dot"]
+const CROSSHAIR_COLORS: Array = ["White", "Green", "Cyan", "Yellow", "Red"]
 
 var ui
 var open: bool = false
@@ -89,7 +91,6 @@ func setup(owner) -> void:
 	for k in ui.settings.keys():
 		refresh_control(k)
 
-# width of the settings / graphics page: half the screen, never narrower than the minimum
 func page_w() -> float:
 	var vp: Vector2 = ui.get_viewport().get_visible_rect().size
 	return maxf(MIN_PAGE_WIDTH, vp.x * PAGE_SHARE)
@@ -112,7 +113,7 @@ func _build_pages() -> void:
 	m.add_child(sp)
 
 	var tab_row := HBoxContainer.new()
-	tab_row.add_theme_constant_override("separation", 24)
+	tab_row.add_theme_constant_override("separation", 16)
 	sp.add_child(tab_row)
 	sp.add_child(UI.rule(UI.LINE))
 	for i in SETTING_TABS.size():
@@ -148,11 +149,29 @@ func _build_pages() -> void:
 		_row("Mute when unfocused", _toggle_field("mute_unfocused")),
 	])
 	_add_section("INTERFACE", [
-		_row("Crosshair", _toggle_field("crosshair")),
 		_row("Stamina bar", _toggle_field("show_bar")),
 		_row("State label", _toggle_field("show_state")),
 		_row("Vignette", _slider_field("vignette", 0.0, 1.5, 0.05)),
 		_row("Menu blur", _toggle_field("menu_blur")),
+	])
+
+	# CROSSHAIR: live preview on top, then the controls. Works with the pad (D-pad / stick).
+	var xh_box := PanelContainer.new()
+	xh_box.add_theme_stylebox_override("panel", UI.flat(Color(0.04, 0.042, 0.04, 1.0), UI.LINE, 1))
+	var xh_view: Control = ui.new_crosshair()
+	xh_view.custom_minimum_size = Vector2(0, 150)
+	xh_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	xh_box.add_child(xh_view)
+	_add_section("CROSSHAIR", [
+		xh_box,
+		_row("Show crosshair", _toggle_field("crosshair")),
+		_row("Style", _choice_field("xh_style", CROSSHAIR_STYLES)),
+		_row("Color", _choice_field("xh_color", CROSSHAIR_COLORS)),
+		_row("Length", _slider_field("xh_length", 0.0, 20.0, 0.5)),
+		_row("Thickness", _slider_field("xh_thick", 1.0, 8.0, 0.5)),
+		_row("Gap", _slider_field("xh_gap", 0.0, 15.0, 0.5)),
+		_row("Opacity", _slider_field("xh_opacity", 0.1, 1.0, 0.05)),
+		_row("Outline", _toggle_field("xh_outline")),
 	])
 
 	sp.add_child(UI.rule(UI.LINE))
@@ -194,7 +213,6 @@ func _scroll_box(parent: Control) -> VBoxContainer:
 	parent.add_child(sc)
 	_last_scroll = sc
 
-	# the gutter keeps the text and the fields clear of the scrollbar
 	var gutter := UI.margin(0, 0, SCROLL_GUTTER, 0)
 	gutter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.add_child(gutter)
@@ -213,13 +231,12 @@ func _tab_style(on: bool) -> StyleBoxFlat:
 	return s
 
 func _tab_button(text: String, i: int) -> Button:
-	var b := UI.flat_btn(text, Callable(), Vector2(0, 30), 13, 0)
+	var b := UI.flat_btn(text, Callable(), Vector2(0, 30), 12, 0)
 	b.set_meta("kind", "tab")
 	b.set_meta("tab", i)
 	b.pressed.connect(func() -> void: select_tab(i))
 	return b
 
-# sets a button's base style; if it is the focused one, keeps the focus look
 func _apply_base(b: Button, st: StyleBox) -> void:
 	UI.set_base(b, st)
 	if b == focused:
@@ -251,7 +268,6 @@ func scroll_to_section(i: int) -> void:
 func _set_scroll_y(v: float) -> void:
 	set_scroll.scroll_vertical = int(round(v))
 
-# while scrolling by hand, the tab row follows the section on top
 func sync_settings_tab() -> void:
 	if set_jumping or set_scroll == null or set_heads.is_empty():
 		return
@@ -384,6 +400,10 @@ func fmt(key: String, v) -> String:
 			return str(int(v))
 		"volume":
 			return "%d%%" % int(float(v) * 100.0)
+		"xh_length", "xh_thick", "xh_gap":
+			return "%.1f" % float(v)
+		"xh_opacity":
+			return "%d%%" % int(float(v) * 100.0)
 		"render_scale", "brightness":
 			return "%.2f" % float(v)
 	return str(v)
@@ -492,7 +512,6 @@ func back_to_menu() -> void:
 	play_intro()
 
 # ---------- INPUT AND FOCUS ----------
-# arrows / pad: returns true when the event was used
 func handle_input(event: InputEvent) -> bool:
 	if event.is_action_pressed("ui_accept"):
 		return accept()
@@ -501,14 +520,12 @@ func handle_input(event: InputEvent) -> bool:
 		return true
 	return false
 
-# A on the focused item; does nothing when no item is focused
 func accept() -> bool:
 	if focused is BaseButton and is_instance_valid(focused):
 		focused.pressed.emit()
 		return true
 	return false
 
-# arrows: move the focus up and down, or change the focused value left and right
 func step(dx: int, dy: int) -> void:
 	if dy != 0:
 		var list: Array = nav_items()
@@ -521,7 +538,6 @@ func step(dx: int, dy: int) -> void:
 	if dx != 0 and focused != null and is_instance_valid(focused):
 		nav_adjust(focused, dx)
 
-# a mouse move takes the focus away, so only the hover shows
 func on_mouse_moved() -> void:
 	clear_focus()
 
@@ -564,7 +580,6 @@ func set_focus(c, on: bool) -> void:
 	elif c is Range:
 		c.self_modulate = Color(1.25, 1.25, 1.22) if on else Color.WHITE
 
-# keeps the focused row visible inside its ScrollContainer
 func reveal(c) -> void:
 	if page == "" or c == null or not is_instance_valid(c):
 		return
