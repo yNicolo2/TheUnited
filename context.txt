@@ -1,0 +1,240 @@
+PROJECT CONTEXT - Godot 4 first-person prototype (version 0.0.1 ALPHA)
+=====================================================================
+
+1. OVERVIEW
+-----------
+- Engine: Godot 4.1+ (uses `static var`). Language: GDScript 2.0.
+- Genre: first-person survival prototype (DayZ-like tone). Physics-based player,
+  stamina, crouch/slide, lean, backpack-style inventory, health and shield,
+  dropable/pickable items, pause menu with settings.
+- Owner writes to the assistant in Spanish, but ALL in-game UI text is English.
+- Code comments are a mix of Spanish and English. Keep the existing style.
+- Visual direction: muted field palette (dark olive-grey, paper-white text,
+  silver/grey accents). Flat, square-cornered UI. No red accent (removed on
+  purpose), no glow, no rounded corners, no emojis, no "AI-looking" decoration.
+  Keep it restrained, professional, slightly hand-made.
+- Owner prefers complete files over partial snippets when a change is large.
+  Partial snippets are OK for small, clearly marked replacements.
+- Owner pastes Godot error output back. Always verify against that.
+
+2. FILE STRUCTURE
+-----------------
+Scene: res://main.tscn (root "Main", Node3D)
+  - Baseplate (MeshInstance3D): floor. main.gd adds a BoxShape collision if missing.
+  - CSGBox3D: test geometry.
+
+Scripts (res://Scripts/):
+  - main.gd        : root script. _setup_input_map (ONE function only), baseplate
+                     collision, lighting + sky, creates Player (CharacterBody3D)
+                     in code, creates UI (CanvasLayer), calls ui.setup(player).
+  - player.gd      : CharacterBody3D. Movement, jump buffer + coyote, stamina,
+                     crouch/toggle crouch, slide, lean (Q/E), camera (bob, breath,
+                     sway, tilt, FOV, landing spring, weight pitch), mouse + stick look.
+  - ui.gd          : CanvasLayer (layer 5). HUD, vitals, inventory, pickup prompt,
+                     toast, context menu, pause menu, settings, graphics, blur,
+                     controller navigation, settings save/apply.
+  - pickup.gd      : RigidBody3D dropped item. Colored cube sized by weight.
+                     Joins group "pickups". setup(data, at, kick), collect().
+  - item_icons.gd  : static helper. Paints 64x64 item icons in code, dark outline,
+                     caches ImageTextures. Usage: ItemIcons.get_icon(name, color).
+
+Load order: main._ready -> _setup_input_map, _setup_baseplate, _setup_lighting,
+_setup_player, _setup_ui.
+
+3. INPUT MAP (main.gd, _setup_input_map, one `binds` dictionary)
+----------------------------------------------------------------
+Keyboard + controller in one table. Action deadzone 0.2. Helpers: _key(), _button(), _stick().
+- move_forward W / LStick up        move_back S / LStick down
+- move_left A / LStick left         move_right D / LStick right
+- look_left/right/up/down           RStick
+- jump Space / A                    sprint Shift / L3 (LEFT_STICK)
+- crouch Ctrl / B                   interact F / X
+- lean_left Q / LB                  lean_right E / RB
+- pause_menu Esc / Start            inventory Tab / Back(Select)
+Built-in ui_* actions drive menus (arrows, D-pad, left stick, ui_accept =
+Enter/Space/A, ui_cancel = Esc/B).
+Crouch on B and ui_cancel on B do not conflict: crouch is ignored while menus open.
+
+Past bug fixed: lean_left/lean_right were missing from binds, which caused
+"InputMap action doesn't exist" errors every frame in player.gd _update_lean().
+Past bug fixed: main.gd had two _setup_input_map functions (parse error).
+
+4. PLAYER (player.gd)
+---------------------
+Exports: walk_speed 3.2, sprint_speed 5.4, crouch_speed 1.6, jump_velocity 4.2,
+gravity 18, mouse_sensitivity 0.0018, crouch_toggle, max_stamina 100,
+base_fov 74, sprint_fov_extra 5, invert_y, head_bob 1.0, cam_shake 1.0,
+pad_sens 1.0, pad_deadzone 0.2.
+Constants: STAND_HEIGHT 1.8, CROUCH_HEIGHT 1.0, STAND_HEAD_Y 1.6, CROUCH_HEAD_Y 0.95,
+SLIDE_TIME 0.9, LOOK_SMOOTH 38, PAD_LOOK_RATE 2.8, JUMP_BUFFER_TIME 0.12,
+COYOTE_TIME 0.1, LEAN_DIST 0.32, LEAN_ROLL 0.1, LEAN_SPEED 11.
+
+Stamina: sprint drains 19/s, walk regen 6/s, idle regen 13/s. Jump costs 8,
+slide costs 15. Exhausted below 0 until 35. fatigue = 1 - stamina/40.
+States emitted for HUD: IDLE, WALKING, SPRINTING, CROUCHED, SLIDING, AIRBORNE, EXHAUSTED.
+Signals: stamina_changed(value, max), state_changed(name).
+set_menus_open(bool): locks look/movement and frees the mouse.
+
+Lean: Input.get_axis("lean_left","lean_right"). Disabled while sliding, sprinting,
+or airborne. Uses a raycast from the head to limit lean near walls (_lean_clearance).
+Camera moves sideways by lean_now*LEAN_DIST and rolls by -lean_now*LEAN_ROLL.
+
+Camera (_update_camera), layered on top of each other:
+  - head height blends with crouch/slide (exponential smoothing)
+  - footstep bob: vertical bump per step, lateral sway per two steps (bob_t wraps at 2*TAU)
+  - bob amplitude fades with bob_weight (no snapping on start/stop)
+  - breath gets heavier with fatigue; shake only when fatigue > 0.5
+  - spring cam_offset follows bob+breath+shake (jump pop: cam_vel.y += 0.3)
+  - landing: damped spring land_off/land_vel, clamped -0.22..0.08 (land_vel -= 2.2*impact)
+  - weight: pitch/roll from local acceleration (accel_sm), clamped small
+  - sprint: slight forward pitch (sprint_pitch -0.025)
+  - FOV: base + sprint extra, +1.5 while airborne
+  - roll: strafe, running sway, slide tilt
+Mouse/stick look: look_target is smoothed in _apply_look (LOOK_SMOOTH).
+Stick look also adds look_delta for sway.
+
+5. UI (ui.gd) - STRUCTURE
+-------------------------
+setup(p): load settings, crosshair, HUD, inventory, set_vitals, pause, context
+menu, find WorldEnvironment and DirectionalLight3D in parent, apply graphics,
+apply HUD flags, build version label LAST (draws above everything), layout.
+
+Public API:
+  - set_vitals(hp, shield): updates the health and shield bars in the inventory.
+    Values are clamped to max_health 100 and max_shield 100. Not yet connected to
+    any damage system; the owner must call it when HP/shield change.
+
+HUD: vignette shader (fatigue), blur overlay (screen shader, shown only while a
+menu is open, fades in/out over 0.35s), stamina bar (shows only while sprinting,
+fill goes from BAR_FILL to BAR_FULL when nearly full), state label bottom-left,
+optional FPS top-right, pickup prompt above center ("F - Grab (ITEM)", or
+"X - Grab (ITEM)" when a pad was last used), toast top-left ("Picked up (ITEM)"
+and "Press TAB to open inventory"), version "0.0.1 ALPHA" bottom-right.
+
+Inventory (TAB): right-side panel, 460px wide, slides in from right.
+  Header: "INVENTORY" + "TAB". Health and shield bars under it (HEALTH_COL, SHIELD_COL).
+  Scrollable body with 4 sections:
+    CAMPING BACKPACK 6x3, TACTICAL RIG 4x2, POCKETS 4x1, POUCH 4x1.
+  Headers: "-   NAME     x.x kg" (open) / "+   NAME     x.x kg" (folded).
+  Start items: START_ITEMS (slot index -> item name).
+  Slot states: normal (SLOT_BG + LINE border), selected (grabbed, ACCENT border 2px),
+  cursor (pad cursor, HOVER_BG + ACCENT border 2px). Cursor is shown only when
+  nav_active is true.
+  Hint line at the bottom changes between mouse and pad text.
+  Interactions:
+    - drag slot to slot = swap
+    - drag and release outside the panel = drop into the world (_finish_drag,
+      deferred so the GUI drop runs first)
+    - right-click slot = square context menu with the item name (lowercase) and "Drop"
+    - pad: D-pad/left stick moves cursor, A selects/places, B cancels or closes,
+      X drops the cursor item, Y folds the section, Tab/Back closes
+  ITEM_DB (color, w = weight kg): WATER 0.5, BOTTLE 0.3, RATION 0.4, BAG 1.2,
+  HERBS 0.1, MAG 0.3, KIT 0.6, KNIFE 0.2, LIGHTER 0.02.
+
+Pause menu (Esc / Start), DayZ-style:
+  Dim shader over the world. Left column: "PAUSED" (18px) with a 1px rule, then a
+  vertical list of flat text buttons RESUME, SETTINGS, GRAPHICS, QUIT (15px).
+  Hover/focus = lit bar on the left edge (_lit_box). Entries slide in on open.
+  No arc, no rounded corners (the old _Arc class and menu_buttons arc code were
+  removed).
+
+Settings (from pause -> SETTINGS), right-side page, 760px wide, slides in:
+  Title "SETTINGS", a row of flat tab labels (DISPLAY, GAMEPLAY, CONTROLS, AUDIO,
+  INTERFACE) with an accent underline on the active one, then the active tab's
+  body. Each tab is its own ScrollContainer (_new_tab). Rows (_row) have a label
+  on the left and a field on the right, with a 1px divider under each row.
+  Field types:
+    - _choice_field: text button "<    value    >". Click or left/right cycles.
+    - _toggle_field: "ON"/"OFF" button.
+    - _slider_field: HSlider with square grabber + value label.
+  Tabs:
+    Display: display mode, VSync, FPS cap, show FPS, field of view
+    Gameplay: mouse sensitivity, invert mouse Y, toggle crouch, head bob, camera shake
+    Controls: stick look speed, stick deadzone, controller rumble
+    Audio: master volume, mute when unfocused
+    Interface: crosshair, stamina bar, state label, vignette, menu blur
+  BACK button at the bottom.
+  KNOWN ISSUE / OPEN REQUEST: the owner asked for ONE continuous scroll through all
+  tabs (Display -> Gameplay -> Controls scroll as one list), not a separate scroll
+  per tab. Current implementation is still per tab. Not done yet.
+
+Graphics (from pause -> GRAPHICS): same page layout, scrolls as one area.
+  Quality, shadows, anti-aliasing (MSAA), render scale, SSAO, glow/bloom, brightness.
+
+Controls registry: ctl_refs[key] = control; value_labels[key] = label.
+_refresh_control(key) syncs a control to settings. _set_option(key, value) saves
+to user://settings.cfg (section [settings]) and calls _apply(key).
+_load_settings runs before UI nodes exist; _apply must nil-check UI nodes.
+
+Pad/keyboard navigation in menus:
+  _poll_nav reads ui_* axes with a repeat timer (0.28s first, 0.1s repeat).
+  _nav_items collects visible buttons/sliders in the current page.
+  _refresh_focus highlights the focused control (_set_focus) and calls
+  ensure_control_visible on its ScrollContainer (_reveal).
+  Left/right on a slider changes value; on a choice cycles; on a tab switches tabs.
+
+Context menu (_build_ctx): square panel, lowercase item name, rule, "Drop" button.
+
+Pickups:
+  _nearest_pickup: GRAB_RANGE 2.4m over group "pickups".
+  _try_pickup: first empty slot -> pop animation -> collect -> toast.
+  Full inventory -> toast "Inventory full".
+  _drop_slot -> _spawn_drop (RigidBody3D, 0.9m ahead, kicked forward) -> slot fades out.
+  Rumble on pickup/drop if settings.rumble is true.
+
+Palette constants (ui.gd):
+  PANEL (0.055,0.058,0.056), PANEL_SOFT, SLOT_BG, HOVER_BG, FIELD_BG, LINE,
+  LINE_SOFT, TEXT (paper white), MUTED, ACCENT (warm light grey),
+  BAR_FILL, BAR_FULL, HEALTH_COL (muted red-brown, used only for health bar),
+  SHIELD_COL (muted blue-grey). Helpers: _flat, _lit_box, _field_style, _label,
+  _rule, _pad, _square_tex, _flat_btn, _set_base.
+  Shaders: VIG_SHADER, DIM_SHADER (no tint), BLUR_SHADER.
+
+6. SETTINGS KEYS (settings dict, persisted)
+-------------------------------------------
+display 0 (0 windowed, 1 exclusive fullscreen, 2 fullscreen), vsync true, fps 0
+(0 = unlimited), show_fps false, fov 74, sens 1.0, invert_y false, crouch_toggle
+false, head_bob 1.0, cam_shake 1.0, pad_sens 1.0, pad_deadzone 0.2, rumble true,
+volume 1.0, mute_unfocused false, crosshair true, show_bar true, show_state true,
+vignette 1.0, menu_blur true, quality 2, shadows 2, msaa 0, render_scale 1.0,
+ssao true, glow true, brightness 1.0.
+
+_apply(key) pushes values to player (mouse_sensitivity = sens*0.0018, invert_y,
+base_fov, crouch_toggle, head_bob, cam_shake, pad_sens, pad_deadzone), window mode,
+vsync, Engine.max_fps, AudioServer bus 0, graphics (_apply_graphics), HUD flags.
+
+7. KNOWN CONVENTIONS / GOTCHAS
+------------------------------
+- main.gd: only ONE _setup_input_map (duplicate = parse error).
+- Untyped vars on purpose: player, items, pickups, nav_current, focused. Do not add
+  strict types without checking.
+- set_pressed() emits toggled in Godot 4, so setting button_pressed saves settings.
+  Use set_value_no_signal for sliders when refreshing from code.
+- hint_screen_texture blur: blur_rect must be added before the menus in the CanvasLayer.
+- The version label is the LAST child of ui so it draws above the pause dim.
+- Callable-based buttons: _flat_btn(text, cb, min_size, font_size, pad). Pass
+  Callable() and connect `pressed` manually when the callback needs a lambda.
+- Do not use browser storage concepts (localStorage). This is a Godot project.
+- Friendly English UI text. Keep button labels uppercase in menus, sentence case
+  in settings rows.
+
+8. OPEN ITEMS / NEXT STEPS
+--------------------------
+- Settings: make ONE continuous scroll across all tabs (open request).
+- Bodycam realism: the owner wants a more realistic handheld/bodycam feel
+  (stronger breathing, subtle hand sway, micro-stumble on landing). Partially done.
+- Connect set_vitals() to a real health/shield system (damage, regen).
+- Possible later: item use/eat actions, stacking, weight limit, inventory save/load,
+  audio buses per category, real item models instead of cubes.
+- Rename RED_* constants if still present anywhere (palette changed to neutral tones).
+
+9. HOW TO WORK WITH THIS PROJECT (for the next AI)
+--------------------------------------------------
+- Ask for current file contents when unsure: the owner edits files in Godot.
+- If a change touches many functions in ui.gd or player.gd, give the full file.
+  Otherwise give clearly marked function replacements with exact names.
+- Keep the owner's style: short comments, human-sounding, no emojis, existing
+  "# ---------- X ----------" section banners.
+- Keep Godot 4 API names (set_meta/get_meta, tween_method, Input.get_axis,
+  ScrollContainer.ensure_control_visible, set_value_no_signal).
+- Verify every change against the Godot error panel the owner pastes back.
