@@ -6,30 +6,10 @@ const UI_SCRIPT: Script = preload("res://Scripts/ui.gd")
 var player
 
 func _ready() -> void:
-	_setup_input_map()
 	_setup_baseplate()
 	_setup_lighting()
 	_setup_player()
 	_setup_ui()
-
-func _setup_input_map() -> void:
-	var actions: Dictionary = {
-		"move_forward": KEY_W,
-		"move_back": KEY_S,
-		"move_left": KEY_A,
-		"move_right": KEY_D,
-		"jump": KEY_SPACE,
-		"sprint": KEY_SHIFT,
-		"crouch": KEY_CTRL,
-		"pause_menu": KEY_ESCAPE,
-		"inventory": KEY_TAB,
-	}
-	for action in actions:
-		if not InputMap.has_action(action):
-			InputMap.add_action(action)
-		var ev := InputEventKey.new()
-		ev.physical_keycode = actions[action]
-		InputMap.action_add_event(action, ev)
 
 # Usa tu nodo Baseplate; si no tiene colisión, se la añade
 func _setup_baseplate() -> void:
@@ -87,13 +67,18 @@ func _setup_player() -> void:
 	player.position = Vector3(0, 2, 0)
 	add_child(player)
 
+# Uses a UI node placed in the scene (so its Inspector fields are visible).
+# If there is none, it creates one by code.
 func _setup_ui() -> void:
-	var ui := CanvasLayer.new()
-	ui.name = "UI"
-	ui.set_script(UI_SCRIPT)
-	add_child(ui)
+	var ui: CanvasLayer = get_node_or_null("UI") as CanvasLayer
+	if ui == null:
+		ui = CanvasLayer.new()
+		ui.name = "UI"
+		ui.set_script(UI_SCRIPT)
+		add_child(ui)
 	ui.call("setup", player)
-	
+
+	# every action the game uses; deadzone 0.2 for sticks
 	var binds: Dictionary = {
 		"move_forward": [_key(KEY_W), _stick(JOY_AXIS_LEFT_Y, -1.0)],
 		"move_back": [_key(KEY_S), _stick(JOY_AXIS_LEFT_Y, 1.0)],
@@ -111,7 +96,6 @@ func _setup_ui() -> void:
 		"crouch": [_key(KEY_CTRL), _button(JOY_BUTTON_B)],
 		"pause_menu": [_key(KEY_ESCAPE), _button(JOY_BUTTON_START)],
 		"inventory": [_key(KEY_TAB), _button(JOY_BUTTON_BACK)],
-		
 	}
 	for action in binds:
 		if not InputMap.has_action(action):
