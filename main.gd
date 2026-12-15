@@ -78,13 +78,13 @@ func _setup_ui() -> void:
 		add_child(ui)
 	ui.call("setup", player)
 
-	# every action the game uses; deadzone 0.2 for sticks
+	# every action the game uses. Sticks use a 0.2 deadzone.
+	# Leaning: Q / E on keyboard, D-pad on a pad.
+	# Hotbar: 1-6, LB / RB and the mouse wheel (wheel is read in hotbar.gd).
+	# Inventory tabs: Q / E and LB / RB.
 	var binds: Dictionary = {
 		"move_forward": [_key(KEY_W), _stick(JOY_AXIS_LEFT_Y, -1.0)],
 		"move_back": [_key(KEY_S), _stick(JOY_AXIS_LEFT_Y, 1.0)],
-		"interact": [_key(KEY_F), _button(JOY_BUTTON_X)],
-		"lean_left": [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)],
-		"lean_right": [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)],
 		"move_left": [_key(KEY_A), _stick(JOY_AXIS_LEFT_X, -1.0)],
 		"move_right": [_key(KEY_D), _stick(JOY_AXIS_LEFT_X, 1.0)],
 		"look_left": [_stick(JOY_AXIS_RIGHT_X, -1.0)],
@@ -94,8 +94,22 @@ func _setup_ui() -> void:
 		"jump": [_key(KEY_SPACE), _button(JOY_BUTTON_A)],
 		"sprint": [_key(KEY_SHIFT), _button(JOY_BUTTON_LEFT_STICK)],
 		"crouch": [_key(KEY_CTRL), _button(JOY_BUTTON_B)],
+		"interact": [_key(KEY_F), _button(JOY_BUTTON_X)],
+		"lean_left": [_key(KEY_Q), _button(JOY_BUTTON_DPAD_LEFT)],
+		"lean_right": [_key(KEY_E), _button(JOY_BUTTON_DPAD_RIGHT)],
+		"hotbar_1": [_key(KEY_1)],
+		"hotbar_2": [_key(KEY_2)],
+		"hotbar_3": [_key(KEY_3)],
+		"hotbar_4": [_key(KEY_4)],
+		"hotbar_5": [_key(KEY_5)],
+		"hotbar_6": [_key(KEY_6)],
+		"hotbar_prev": [_button(JOY_BUTTON_LEFT_SHOULDER)],
+		"hotbar_next": [_button(JOY_BUTTON_RIGHT_SHOULDER)],
+		"tab_prev": [_key(KEY_Q), _button(JOY_BUTTON_LEFT_SHOULDER)],
+		"tab_next": [_key(KEY_E), _button(JOY_BUTTON_RIGHT_SHOULDER)],
 		"pause_menu": [_key(KEY_ESCAPE), _button(JOY_BUTTON_START)],
 		"inventory": [_key(KEY_TAB), _button(JOY_BUTTON_BACK)],
+		"drop": [_key(KEY_G), _button(JOY_BUTTON_Y)],
 	}
 	for action in binds:
 		if not InputMap.has_action(action):
