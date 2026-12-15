@@ -43,6 +43,19 @@ func collect() -> void:
 		return
 	collected = true
 	freeze = true
-	var tw := create_tween()
-	tw.tween_property(mesh_node, "scale", Vector3.ZERO, 0.16).set_ease(Tween.EASE_IN)
+	# animate whatever is visible now (the model or the cube), not a node that was removed
+	var target: Node3D = _visual()
+	if target == null:
+		queue_free()
+		return
+	var tw: Tween = create_tween()
+	tw.tween_property(target, "scale", Vector3.ZERO, 0.16).set_ease(Tween.EASE_IN)
 	tw.tween_callback(queue_free)
+
+# the visible part of the pickup: the first Node3D child that is not a collision shape
+# and is not being deleted (the cube is queued for deletion when a model replaces it)
+func _visual() -> Node3D:
+	for c in get_children():
+		if c is Node3D and not (c is CollisionShape3D) and is_instance_valid(c) and not c.is_queued_for_deletion():
+			return c as Node3D
+	return null
