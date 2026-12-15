@@ -3,8 +3,14 @@ extends CanvasLayer
 const ItemIcons = preload("res://Scripts/item_icons.gd")
 const PICKUP_SCRIPT: Script = preload("res://Scripts/pickup.gd")
 
-const INV_WIDTH: float = 460.0
+const INV_WIDTH: float = 520.0
+const INV_ALPHA: float = 0.8          # 20% transparent inventory card
+const INV_MARGIN: float = 20.0        # gap between the card and the screen edge
 const PAGE_WIDTH: float = 760.0
+const TAB_W: float = 58.0
+const TAB_H: float = 44.0
+const SLOT_SIZE: float = 62.0
+const SLOT_GAP: int = 6
 const SETTINGS_FILE: String = "user://settings.cfg"
 const VERSION_TEXT: String = "0.0.1 ALPHA"
 const GRAB_RANGE: float = 2.4
@@ -68,23 +74,26 @@ void fragment() {
 """
 
 const ITEM_DB: Dictionary = {
-	"WATER": {"color": Color(0.5, 0.3, 0.15), "w": 0.5},
-	"BOTTLE": {"color": Color(0.25, 0.4, 0.55), "w": 0.3},
-	"RATION": {"color": Color(0.45, 0.45, 0.3), "w": 0.4},
-	"BAG": {"color": Color(0.35, 0.3, 0.22), "w": 1.2},
-	"HERBS": {"color": Color(0.2, 0.42, 0.2), "w": 0.1},
-	"MAG": {"color": Color(0.22, 0.26, 0.18), "w": 0.3},
-	"KIT": {"color": Color(0.5, 0.5, 0.55), "w": 0.6},
-	"KNIFE": {"color": Color(0.62, 0.62, 0.62), "w": 0.2},
-	"LIGHTER": {"color": Color(0.25, 0.25, 0.25), "w": 0.02},
+	"WATER": {"color": Color(0.5, 0.3, 0.15), "w": 0.5, "desc": "Water in a metal canteen."},
+	"BOTTLE": {"color": Color(0.25, 0.4, 0.55), "w": 0.3, "desc": "Glass bottle. Empty."},
+	"RATION": {"color": Color(0.45, 0.45, 0.3), "w": 0.4, "desc": "Sealed food pack."},
+	"BAG": {"color": Color(0.35, 0.3, 0.22), "w": 1.2, "desc": "Canvas backpack."},
+	"HERBS": {"color": Color(0.2, 0.42, 0.2), "w": 0.1, "desc": "A bundle of dried herbs."},
+	"MAG": {"color": Color(0.22, 0.26, 0.18), "w": 0.3, "desc": "Spare magazine."},
+	"KIT": {"color": Color(0.5, 0.5, 0.55), "w": 0.6, "desc": "First aid kit."},
+	"KNIFE": {"color": Color(0.62, 0.62, 0.62), "w": 0.2, "desc": "Folding knife."},
+	"LIGHTER": {"color": Color(0.25, 0.25, 0.25), "w": 0.02, "desc": "Metal lighter."},
 }
 
+# icon = item drawn on the category tab
 const SECTIONS: Array = [
-	{"name": "CAMPING BACKPACK", "cols": 6, "rows": 3},
-	{"name": "TACTICAL RIG", "cols": 4, "rows": 2},
-	{"name": "POCKETS", "cols": 4, "rows": 1},
-	{"name": "POUCH", "cols": 4, "rows": 1},
+	{"name": "CAMPING BACKPACK", "cols": 6, "rows": 3, "icon": "BAG"},
+	{"name": "TACTICAL RIG", "cols": 4, "rows": 2, "icon": "KIT"},
+	{"name": "POCKETS", "cols": 4, "rows": 1, "icon": "MAG"},
+	{"name": "POUCH", "cols": 4, "rows": 1, "icon": "BOTTLE"},
 ]
+
+const SETTING_TABS: Array = ["DISPLAY", "GAMEPLAY", "CONTROLS", "AUDIO", "INTERFACE"]
 
 const START_ITEMS: Dictionary = {
 	0: "WATER", 1: "BOTTLE", 2: "RATION", 6: "BAG", 7: "HERBS",
@@ -134,32 +143,35 @@ var vit_hp_bar: ProgressBar
 var vit_hp_val: Label
 var vit_sh_bar: ProgressBar
 var vit_sh_val: Label
-var hint_label: Label
 
 var stamina_target: float = 100.0
 var bar_alpha: float = 0.0
 var vig_now: float = 0.0
 var fps_timer: float = 0.0
 var prompt_alpha: float = 0.0
-var scroll_f: float = 0.0
-var scroll_target: float = 0.0
-var bar_drag: bool = false
 
 var inv_open: bool = false
 var pause_open: bool = false
 var current_page: String = ""
 var current_tab: int = 0
+var set_jumping: bool = false
 
 var inv_tween: Tween
 var pause_tween: Tween
 var page_tween: Tween
 var blur_tween: Tween
 var toast_tween: Tween
+var cat_tween: Tween
+var set_jump_tween: Tween
 
 var drag_from: int = -1
 var selected_slot: int = -1
 var inv_cursor: int = 0
 var ctx_slot: int = -1
+var active_cat: int = 0
+var cat_start: Array = []    # first global slot index of each category
+var cat_cursor: Array = []   # last cursor slot used in each category
+var hint_mode: int = -1      # -1 none, 0 keyboard, 1 pad
 
 var pad_mode: bool = false
 var nav_active: bool = false
@@ -171,11 +183,13 @@ var focused = null
 var items: Array = []
 var slot_panels: Array = []
 var slot_icons: Array = []
-var slot_labels: Array = []
-var sec_info: Array = []
+var cat_buttons: Array = []
+var cat_wraps: Array = []
+var anim_nodes: Array = []
 var tab_buttons: Array = []
-var tab_bodies: Array = []
+var set_heads: Array = []
 var menu_buttons: Array = []
+var pages: Dictionary = {}
 
 var crosshair_h: ColorRect
 var crosshair_v: ColorRect
@@ -191,17 +205,32 @@ var prompt_label: Label
 var toast_panel: PanelContainer
 var toast_title: Label
 var toast_hint: Label
+
 var inv_panel: PanelContainer
-var inv_scroll: ScrollContainer
+var inv_title: Label
+var inv_weight: Label
+var inv_cat_name: Label
+var inv_cat_count: Label
+var inv_cat_host: VBoxContainer
+var bump_l: Label
+var bump_r: Label
+var hint_row: HFlowContainer
+var detail_panel: PanelContainer
+var detail_icon: TextureRect
+var detail_name: Label
+var detail_meta: Label
+var detail_desc: Label
 var ctx_panel: PanelContainer
 var ctx_title: Label
+
 var pause_root: Control
 var menu_group: Control
 var menu_head: Label
 var menu_rule: ColorRect
 var menu_list: VBoxContainer
 var page_panel: PanelContainer
-var pages: Dictionary = {}
+var set_scroll: ScrollContainer
+var set_box: VBoxContainer
 var version_label: Label
 var world_env: WorldEnvironment
 var sun: DirectionalLight3D
@@ -281,16 +310,30 @@ func _input(event: InputEvent) -> void:
 			_nav_cancel()
 			get_viewport().set_input_as_handled()
 			return
-		if inv_open and pad_mode and event.is_action_pressed("interact"):
+
+	if inv_open:
+		# Q / LB and E / RB switch categories
+		if event.is_action_pressed("lean_left"):
+			_set_category(active_cat - 1, -1)
+			get_viewport().set_input_as_handled()
+			return
+		if event.is_action_pressed("lean_right"):
+			_set_category(active_cat + 1, 1)
+			get_viewport().set_input_as_handled()
+			return
+		if pad_mode and event.is_action_pressed("interact") and not ctx_panel.visible:
 			_drop_slot(inv_cursor)
 			get_viewport().set_input_as_handled()
 			return
-		if inv_open and event is InputEventJoypadButton and event.is_pressed():
+		if event is InputEventJoypadButton and event.is_pressed():
 			if (event as InputEventJoypadButton).button_index == JOY_BUTTON_Y:
-				_toggle_section(_section_of(inv_cursor))
+				if ctx_panel.visible:
+					_close_ctx()
+				else:
+					_open_ctx_cursor()
 				get_viewport().set_input_as_handled()
 				return
-	elif event.is_action_pressed("interact"):
+	elif not pause_open and event.is_action_pressed("interact"):
 		var near = _nearest_pickup()
 		if near != null:
 			_try_pickup(near)
@@ -312,18 +355,9 @@ func _mouse_button(mb: InputEventMouseButton) -> void:
 		_close_ctx()
 	if not inv_open:
 		return
-	if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
-		if inv_panel.get_global_rect().has_point(mb.position):
-			var dir: float = -1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
-			scroll_target = clampf(scroll_target + dir * 90.0, 0.0, _max_scroll())
-			get_viewport().set_input_as_handled()
-	elif not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-		bar_drag = false
-		scroll_f = float(inv_scroll.scroll_vertical)
-		scroll_target = scroll_f
-		if drag_from >= 0:
-			# let the GUI finish the drop first, then check where it landed
-			call_deferred("_finish_drag", mb.position)
+	if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and drag_from >= 0:
+		# let the GUI finish the drop first, then check where it landed
+		call_deferred("_finish_drag", mb.position)
 
 func _finish_drag(pos: Vector2) -> void:
 	if drag_from < 0:
@@ -332,16 +366,6 @@ func _finish_drag(pos: Vector2) -> void:
 	drag_from = -1
 	if not inv_panel.get_global_rect().has_point(pos):
 		_drop_slot(from)
-
-func _on_bar_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
-			bar_drag = true
-
-func _max_scroll() -> float:
-	var bar: VScrollBar = inv_scroll.get_v_scroll_bar()
-	return maxf(0.0, bar.max_value - bar.page)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
@@ -365,14 +389,12 @@ func _process(delta: float) -> void:
 	vig_now = lerpf(vig_now, float(player.fatigue) * 0.9 * float(settings["vignette"]), 3.0 * delta)
 	vig_mat.set_shader_parameter("strength", clampf(vig_now, 0.0, 1.0))
 
-	if inv_open and not bar_drag:
-		scroll_f = lerpf(scroll_f, scroll_target, minf(1.0, 14.0 * delta))
-		inv_scroll.scroll_vertical = int(round(scroll_f))
-
 	if inv_open or pause_open:
 		_poll_nav(delta)
 	if inv_open:
 		_update_hint()
+	if pause_open and current_page == "settings":
+		_sync_settings_tab()
 	_update_prompt(delta)
 
 	if fps_label.visible:
@@ -381,11 +403,30 @@ func _process(delta: float) -> void:
 			fps_timer = 0.0
 			fps_label.text = "%d FPS" % int(Engine.get_frames_per_second())
 
+# key chips at the bottom of the card; rebuilt only when pad / keyboard changes
 func _update_hint() -> void:
-	var t: String = "A  select      B  back      X  drop      Y  fold" if pad_mode \
-		else "Drag to move     Drag outside to drop     Right-click for options"
-	if hint_label.text != t:
-		hint_label.text = t
+	var m: int = 1 if pad_mode else 0
+	if m == hint_mode:
+		return
+	hint_mode = m
+	bump_l.text = "LB" if pad_mode else "Q"
+	bump_r.text = "RB" if pad_mode else "E"
+	for ch in hint_row.get_children():
+		hint_row.remove_child(ch)
+		ch.queue_free()
+	var pairs: Array
+	if pad_mode:
+		pairs = [["A", "Grab"], ["X", "Drop"], ["Y", "Options"], ["LB", "Prev"], ["RB", "Next"], ["B", "Close"]]
+	else:
+		pairs = [["Drag", "Move"], ["Right-click", "Options"], ["Q", "Prev"], ["E", "Next"], ["Tab", "Close"]]
+	for pr in pairs:
+		var pair := HBoxContainer.new()
+		pair.add_theme_constant_override("separation", 5)
+		pair.add_child(_key_chip(str(pr[0])))
+		var l := _label(str(pr[1]), 10, MUTED)
+		l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		pair.add_child(l)
+		hint_row.add_child(pair)
 
 func _on_stamina(value: float, max_value: float) -> void:
 	stamina_target = value
@@ -407,15 +448,26 @@ func _layout() -> void:
 	fps_label.position = Vector2(vp.x - 120.0, 14.0)
 	prompt_label.position = Vector2(c.x - 210.0, c.y + 70.0)
 	version_label.position = Vector2(vp.x - 150.0, vp.y - 28.0)
-	inv_panel.size = Vector2(INV_WIDTH, vp.y)
-	inv_panel.position.y = 0.0
-	if not inv_open:
-		inv_panel.position.x = vp.x
+	_place_inv()
 	if page_panel != null:
 		page_panel.size = Vector2(PAGE_WIDTH, vp.y)
 		if current_page == "" and not page_panel.visible:
 			page_panel.position.x = -PAGE_WIDTH
 	_layout_menu()
+
+# the card is as tall as its content, centred vertically, with a margin on the right
+func _place_inv(set_x: bool = true) -> void:
+	if inv_panel == null:
+		return
+	var vp: Vector2 = main_viewport.get_visible_rect().size
+	var h: float = minf(inv_panel.get_combined_minimum_size().y, vp.y - INV_MARGIN * 2.0)
+	inv_panel.size = Vector2(INV_WIDTH, h)
+	inv_panel.position.y = maxf((vp.y - h) * 0.5, INV_MARGIN)
+	if set_x:
+		if inv_open:
+			inv_panel.position.x = vp.x - INV_WIDTH - INV_MARGIN
+		else:
+			inv_panel.position.x = vp.x + 24.0
 
 func _refresh_mouse() -> void:
 	player.set_menus_open(pause_open or inv_open)
@@ -429,6 +481,19 @@ func _flat(bg: Color, border: Color = Color(0, 0, 0, 0), bw: int = 0, pad: int =
 	s.set_corner_radius_all(0)
 	s.content_margin_left = pad
 	return s
+
+# same as _flat but with equal padding on all four sides
+func _panel_box(bg: Color, border: Color, bw: int, m: int) -> StyleBoxFlat:
+	var s := _flat(bg, border, bw)
+	s.content_margin_left = m
+	s.content_margin_right = m
+	s.content_margin_top = m
+	s.content_margin_bottom = m
+	return s
+
+# inventory slot: the padding keeps the icon off the border
+func _slot_box(bg: Color, border: Color, bw: int) -> StyleBoxFlat:
+	return _panel_box(bg, border, bw, 7)
 
 func _lit_box(bg: Color = HOVER_BG, pad: int = 14) -> StyleBoxFlat:
 	var s := _flat(bg, ACCENT, 0, pad)
@@ -491,6 +556,13 @@ func _set_base(b: Button, st: StyleBox) -> void:
 		b.set_meta("base_normal", st)
 	else:
 		b.add_theme_stylebox_override("normal", st)
+
+func _style_scrollbar(bar: VScrollBar) -> void:
+	bar.custom_minimum_size = Vector2(3, 0)
+	bar.add_theme_stylebox_override("scroll", _flat(Color(1, 1, 1, 0.03)))
+	bar.add_theme_stylebox_override("grabber", _flat(Color(0.42, 0.43, 0.41)))
+	bar.add_theme_stylebox_override("grabber_highlight", _flat(Color(0.7, 0.7, 0.67)))
+	bar.add_theme_stylebox_override("grabber_pressed", _flat(Color(0.7, 0.7, 0.67)))
 
 func _total_slots() -> int:
 	var t: int = 0
@@ -578,12 +650,13 @@ func _build_hud() -> void:
 	add_child(prompt_label)
 
 	toast_panel = PanelContainer.new()
-	var ts := _flat(PANEL_SOFT, Color(0, 0, 0, 0), 0, 16)
-	ts.border_width_left = 2
-	ts.border_color = ACCENT
+	var ts := _panel_box(PANEL_SOFT, Color(0, 0, 0, 0), 0, 0)
+	ts.content_margin_left = 16
 	ts.content_margin_right = 16
 	ts.content_margin_top = 10
 	ts.content_margin_bottom = 10
+	ts.border_width_left = 2
+	ts.border_color = ACCENT
 	toast_panel.add_theme_stylebox_override("panel", ts)
 	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	toast_panel.position = Vector2(TOAST_HIDE_X, TOAST_Y)
@@ -633,7 +706,7 @@ func _try_pickup(pk) -> void:
 	items[slot] = pk.item.duplicate()
 	_draw_slot(slot)
 	_pop_slot(slot)
-	_update_headers()
+	_sync_inv()
 	pk.collect()
 	_toast("Picked up (%s)" % [pk.item["name"]], "Press TAB to open inventory")
 	_rumble(0.2, 0.35, 0.12)
@@ -665,79 +738,76 @@ func _rumble(weak: float, strong: float, secs: float) -> void:
 	for pad in Input.get_connected_joypads():
 		Input.start_joy_vibration(pad, weak, strong, secs)
 
-# ---------- INVENTARIO ----------
+# ---------- INVENTARIO (TAB) ----------
 func _build_inventory() -> void:
 	inv_panel = PanelContainer.new()
-	var s := _flat(PANEL, LINE, 0)
-	s.border_width_left = 1
+	var s := _flat(Color(PANEL.r, PANEL.g, PANEL.b, INV_ALPHA), Color(LINE.r, LINE.g, LINE.b, 0.7), 1)
+	s.shadow_size = 22
+	s.shadow_offset = Vector2(0, 6)
+	s.shadow_color = Color(0, 0, 0, 0.5)
 	inv_panel.add_theme_stylebox_override("panel", s)
 	inv_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	inv_panel.visible = false
 	add_child(inv_panel)
 
-	var m := _pad(24, 22, 22, 18)
+	var m := _pad(28, 24, 28, 22)
 	inv_panel.add_child(m)
 
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", 12)
 	m.add_child(root)
 
+	# title row: name left, total weight right
 	var top := HBoxContainer.new()
-	var title := _label("INVENTORY", 15, TEXT)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top.add_child(title)
-	top.add_child(_label("TAB", 11, MUTED))
+	inv_title = _label("INVENTORY", 15, TEXT)
+	inv_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(inv_title)
+	inv_weight = _label("0.0 kg", 12, MUTED)
+	top.add_child(inv_weight)
 	root.add_child(top)
 
-	root.add_child(_vital_row("HEALTH", HEALTH_COL, true))
-	root.add_child(_vital_row("SHIELD", SHIELD_COL, false))
+	# health and shield
+	var vit := VBoxContainer.new()
+	vit.add_theme_constant_override("separation", 6)
+	vit.add_child(_vital_row("HEALTH", HEALTH_COL, true))
+	vit.add_child(_vital_row("SHIELD", SHIELD_COL, false))
+	root.add_child(vit)
 	root.add_child(_rule(LINE))
 
-	inv_scroll = ScrollContainer.new()
-	inv_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	inv_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var bar: VScrollBar = inv_scroll.get_v_scroll_bar()
-	bar.custom_minimum_size = Vector2(3, 0)
-	bar.add_theme_stylebox_override("scroll", _flat(Color(1, 1, 1, 0.03)))
-	bar.add_theme_stylebox_override("grabber", _flat(Color(0.42, 0.43, 0.41)))
-	bar.add_theme_stylebox_override("grabber_highlight", _flat(Color(0.7, 0.7, 0.67)))
-	bar.add_theme_stylebox_override("grabber_pressed", _flat(Color(0.7, 0.7, 0.67)))
-	bar.gui_input.connect(_on_bar_input)
-	root.add_child(inv_scroll)
+	# category tabs: Q [ icons ] E
+	var tabs := _build_tab_bar()
+	root.add_child(tabs)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
-	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inv_scroll.add_child(vbox)
+	# category name and slot count
+	var catrow := HBoxContainer.new()
+	inv_cat_name = _label("", 11, MUTED)
+	inv_cat_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	catrow.add_child(inv_cat_name)
+	inv_cat_count = _label("", 11, MUTED)
+	catrow.add_child(inv_cat_count)
+	root.add_child(catrow)
 
-	var index: int = 0
-	for i in SECTIONS.size():
-		var sec: Dictionary = SECTIONS[i]
-		var wrap := VBoxContainer.new()
-		wrap.add_theme_constant_override("separation", 6)
+	# one grid per category; only the active one is visible
+	inv_cat_host = VBoxContainer.new()
+	root.add_child(inv_cat_host)
+	_build_categories()
 
-		var header := _flat_btn("", Callable(), Vector2(0, 26), 12, 0)
-		header.pressed.connect(func() -> void: _toggle_section(i))
-		wrap.add_child(header)
+	var detail := _build_detail()
+	root.add_child(detail)
 
-		var grid := GridContainer.new()
-		grid.columns = int(sec["cols"])
-		grid.add_theme_constant_override("h_separation", 4)
-		grid.add_theme_constant_override("v_separation", 4)
-		wrap.add_child(grid)
+	# footer: key chips
+	var foot := VBoxContainer.new()
+	foot.add_theme_constant_override("separation", 8)
+	foot.add_child(_rule(LINE_SOFT))
+	hint_row = HFlowContainer.new()
+	hint_row.add_theme_constant_override("h_separation", 16)
+	hint_row.add_theme_constant_override("v_separation", 6)
+	hint_row.custom_minimum_size = Vector2(0, 40)
+	foot.add_child(hint_row)
+	root.add_child(foot)
 
-		var start: int = index
-		var count: int = int(sec["cols"]) * int(sec["rows"])
-		for k in count:
-			grid.add_child(_make_slot(index))
-			index += 1
-
-		sec_info.append({"name": sec["name"], "header": header, "grid": grid, "wrap": wrap, "start": start, "count": count})
-		vbox.add_child(wrap)
-		_update_header(i)
-
-	hint_label = _label("", 11, MUTED)
-	root.add_child(hint_label)
+	anim_nodes = [top, vit, tabs, catrow, detail, foot]
+	_set_category(0, 0)
 
 func _vital_row(title: String, col: Color, is_hp: bool) -> Control:
 	var h := HBoxContainer.new()
@@ -766,111 +836,320 @@ func _vital_row(title: String, col: Color, is_hp: bool) -> Control:
 		vit_sh_val = v
 	return h
 
-func _toggle_section(i: int) -> void:
-	var info: Dictionary = sec_info[i]
-	var grid: GridContainer = info["grid"]
-	var target: bool = not grid.visible
-	grid.visible = true
-	grid.modulate.a = 0.0 if target else 1.0
-	_update_header(i)
-	var tw := create_tween().set_parallel(true)
-	tw.tween_property(grid, "modulate:a", 1.0 if target else 0.0, 0.2)
-	if not target:
-		tw.chain().tween_callback(func() -> void:
-			grid.visible = false
-			_ensure_cursor()
-			_refresh_focus()
+# Q [ tabs ] E, centred (LB / RB when a pad is in use)
+func _build_tab_bar() -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var bl := _bumper("Q")
+	bump_l = bl.get_child(0) as Label
+	row.add_child(bl)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 6)
+	for i in SECTIONS.size():
+		tabs.add_child(_make_tab_button(i))
+	row.add_child(tabs)
+	var br := _bumper("E")
+	bump_r = br.get_child(0) as Label
+	row.add_child(br)
+	return row
+
+func _bumper(t: String) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _panel_box(FIELD_BG, LINE, 1, 5))
+	p.custom_minimum_size = Vector2(26, 0)
+	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var l := _label(t, 10, MUTED)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	p.add_child(l)
+	return p
+
+# small key cap used in the footer
+func _key_chip(t: String) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _panel_box(FIELD_BG, LINE, 1, 3))
+	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var l := _label(t, 9, TEXT)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.custom_minimum_size = Vector2(14, 0)
+	p.add_child(l)
+	return p
+
+func _make_tab_button(i: int) -> Button:
+	var icon_name: String = str(SECTIONS[i]["icon"])
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(TAB_W, TAB_H)
+	b.expand_icon = true
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.add_theme_constant_override("icon_max_width", 30)
+	b.icon = ItemIcons.get_rail_icon(icon_name)
+	b.tooltip_text = str(SECTIONS[i]["name"]).capitalize()
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.pressed.connect(func() -> void: _set_category(i, 1 if i > active_cat else -1))
+	b.set_meta("kind", "cat")
+	b.set_meta("cat", i)
+	cat_buttons.append(b)
+	return b
+
+# underline under the active tab, lighter hover
+func _style_tabs() -> void:
+	for k in cat_buttons.size():
+		var on: bool = k == active_cat
+		var b: Button = cat_buttons[k]
+		var normal := _flat(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0)
+		normal.border_width_bottom = 2
+		normal.border_color = ACCENT if on else Color(0, 0, 0, 0)
+		var hover := _flat(HOVER_BG, Color(0, 0, 0, 0), 0)
+		hover.border_width_bottom = 2
+		hover.border_color = ACCENT if on else Color(0.5, 0.5, 0.48, 0.6)
+		b.add_theme_stylebox_override("normal", normal)
+		b.add_theme_stylebox_override("hover", hover)
+		b.add_theme_stylebox_override("pressed", hover)
+		b.self_modulate = Color.WHITE if on else Color(0.6, 0.6, 0.58)
+
+# quick scale pulse on the tab that just became active
+func _pop_tab(i: int) -> void:
+	var b: Button = cat_buttons[i]
+	b.pivot_offset = Vector2(TAB_W, TAB_H) * 0.5
+	b.scale = Vector2(1.14, 1.14)
+	var tw := create_tween()
+	tw.tween_property(b, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+# one VBox per category; the name is shown in the row above
+func _build_categories() -> void:
+	# the host keeps the height of the tallest grid so the card never jumps
+	var max_rows: int = 0
+	for sec in SECTIONS:
+		max_rows = maxi(max_rows, int(sec["rows"]))
+	inv_cat_host.custom_minimum_size = Vector2(0, max_rows * SLOT_SIZE + (max_rows - 1) * SLOT_GAP)
+
+	var start: int = 0
+	for i in SECTIONS.size():
+		var sec: Dictionary = SECTIONS[i]
+		var count: int = int(sec["cols"]) * int(sec["rows"])
+		cat_start.append(start)
+		cat_cursor.append(start)
+
+		var wrap := VBoxContainer.new()
+		wrap.add_theme_constant_override("separation", 0)
+		wrap.visible = false
+		inv_cat_host.add_child(wrap)
+		cat_wraps.append(wrap)
+
+		var grid := GridContainer.new()
+		grid.columns = int(sec["cols"])
+		grid.add_theme_constant_override("h_separation", SLOT_GAP)
+		grid.add_theme_constant_override("v_separation", SLOT_GAP)
+		wrap.add_child(grid)
+		for k in count:
+			grid.add_child(_make_slot(start + k))
+
+		start += count
+
+func _cat_filled(cat: int) -> int:
+	var n: int = 0
+	for j in _cat_ids(cat):
+		if items[j] != null:
+			n += 1
+	return n
+
+func _update_cat_label() -> void:
+	inv_cat_name.text = str(SECTIONS[active_cat]["name"])
+	inv_cat_count.text = "%d / %d" % [_cat_filled(active_cat), _cat_ids(active_cat).size()]
+
+# dir: -1 comes from the left, 1 from the right, 0 = no animation
+func _set_category(i: int, dir: int) -> void:
+	var next: int = wrapi(i, 0, SECTIONS.size())
+	var prev: int = active_cat
+	if next == prev and cat_wraps[next].visible:
+		return
+	cat_cursor[prev] = inv_cursor
+	active_cat = next
+	inv_cursor = int(cat_cursor[next])
+	selected_slot = -1
+	_style_tabs()
+	_pop_tab(next)
+	_update_cat_label()
+
+	var old: Control = cat_wraps[prev]
+	var incoming: Control = cat_wraps[next]
+	if cat_tween:
+		cat_tween.kill()
+	if dir == 0 or old == incoming:
+		for w in cat_wraps:
+			w.visible = (w == incoming)
+		incoming.modulate.a = 1.0
+		incoming.scale = Vector2.ONE
+	else:
+		cat_tween = create_tween()
+		if old.visible:
+			cat_tween.tween_property(old, "modulate:a", 0.0, 0.1)
+		cat_tween.tween_callback(func() -> void:
+			for w in cat_wraps:
+				w.visible = (w == incoming)
+			old.modulate.a = 1.0
+			old.scale = Vector2.ONE
+			incoming.modulate.a = 0.0
+			incoming.pivot_offset = Vector2(incoming.get_combined_minimum_size().x * 0.5, 0.0)
+			incoming.scale = Vector2(0.96, 0.96)
 		)
-	_ensure_cursor()
+		cat_tween.tween_property(incoming, "modulate:a", 1.0, 0.22)
+		cat_tween.parallel().tween_property(incoming, "scale", Vector2.ONE, 0.32).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	_sync_inv()
 	_refresh_focus()
 
-func _update_header(i: int) -> void:
-	var info: Dictionary = sec_info[i]
-	var w: float = 0.0
-	for j in range(info["start"], info["start"] + info["count"]):
-		if items[j] != null:
-			w += float(items[j]["w"])
-	var grid: GridContainer = info["grid"]
-	var header: Button = info["header"]
-	header.text = ("-   " if grid.visible else "+   ") + str(info["name"]) + "     %.1f kg" % w
+func _build_detail() -> PanelContainer:
+	detail_panel = PanelContainer.new()
+	detail_panel.add_theme_stylebox_override("panel", _panel_box(Color(0.08, 0.083, 0.08, 0.9), LINE, 1, 12))
 
-func _update_headers() -> void:
-	for i in sec_info.size():
-		_update_header(i)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	detail_panel.add_child(h)
+
+	detail_icon = TextureRect.new()
+	detail_icon.custom_minimum_size = Vector2(44, 44)
+	detail_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	detail_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	detail_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(detail_icon)
+
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	v.add_theme_constant_override("separation", 3)
+	h.add_child(v)
+
+	var head := HBoxContainer.new()
+	detail_name = _label("", 15, TEXT)
+	detail_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(detail_name)
+	detail_meta = _label("", 11, MUTED)
+	head.add_child(detail_meta)
+	v.add_child(head)
+
+	detail_desc = _label("", 11, MUTED)
+	detail_desc.clip_text = true
+	v.add_child(detail_desc)
+	return detail_panel
+
+func _update_detail() -> void:
+	if detail_name == null:
+		return
+	var it = items[inv_cursor]
+	if it == null:
+		detail_icon.texture = null
+		detail_name.text = "EMPTY"
+		detail_meta.text = ""
+		detail_desc.text = "Nothing in this slot."
+		return
+	detail_icon.texture = ItemIcons.get_icon(str(it["name"]), it["color"])
+	detail_name.text = str(it["name"])
+	var meta: String = "%.2f kg" % float(it["w"])
+	if selected_slot == inv_cursor:
+		meta = "grabbed  -  " + meta
+	detail_meta.text = meta
+	detail_desc.text = str(ITEM_DB[str(it["name"])].get("desc", ""))
+
+# keeps total weight, category count and the detail card in step with the grid
+func _sync_inv() -> void:
+	var w: float = 0.0
+	for it in items:
+		if it != null:
+			w += float(it["w"])
+	inv_weight.text = "%.1f kg" % w
+	_update_cat_label()
+	_update_detail()
 
 func _make_slot(idx: int) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.custom_minimum_size = Vector2(60, 60)
+	p.custom_minimum_size = Vector2(SLOT_SIZE, SLOT_SIZE)
 	p.mouse_filter = Control.MOUSE_FILTER_STOP
-	p.pivot_offset = Vector2(30, 30)
+	p.pivot_offset = Vector2(SLOT_SIZE, SLOT_SIZE) * 0.5
 
 	var icon := TextureRect.new()
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	icon.pivot_offset = Vector2(30, 30)
 	p.add_child(icon)
-
-	var lbl := _label("", 9, MUTED)
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-	p.add_child(lbl)
 
 	p.set_drag_forwarding(
 		Callable(self, "_slot_get_drag").bind(idx),
 		Callable(self, "_slot_can_drop").bind(idx),
 		Callable(self, "_slot_drop").bind(idx))
 
-	p.mouse_entered.connect(func() -> void: _hover(p, true))
+	p.mouse_entered.connect(func() -> void:
+		_hover(p, true)
+		_peek(idx)
+	)
 	p.mouse_exited.connect(func() -> void: _hover(p, false))
 	p.gui_input.connect(_slot_gui.bind(idx))
 
 	slot_panels.append(p)
 	slot_icons.append(icon)
-	slot_labels.append(lbl)
 	_draw_slot(idx)
 	return p
 
 func _hover(p: Control, on: bool) -> void:
 	var tw := create_tween()
-	tw.tween_property(p, "modulate", Color(1.08, 1.08, 1.08) if on else Color.WHITE, 0.12)
+	tw.tween_property(p, "scale", Vector2(1.04, 1.04) if on else Vector2.ONE, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+# the mouse shows the hovered item in the detail card
+func _peek(idx: int) -> void:
+	if not inv_open:
+		return
+	inv_cursor = idx
+	_update_detail()
 
 func _draw_slot(idx: int) -> void:
 	var it = items[idx]
 	var ic: TextureRect = slot_icons[idx]
-	var lb: Label = slot_labels[idx]
 	ic.visible = it != null
-	lb.visible = it != null
 	if it != null:
 		ic.texture = ItemIcons.get_icon(str(it["name"]), it["color"])
-		lb.text = str(it["name"])
 	_style_slot(idx)
 
 # selected = grabbed with A / click; cursor = where the pad is pointing
 func _style_slot(idx: int) -> void:
 	var st: StyleBoxFlat
 	if idx == selected_slot:
-		st = _flat(Color(0.2, 0.2, 0.19, 1.0), ACCENT, 2)
+		st = _slot_box(Color(0.2, 0.2, 0.19, 1.0), ACCENT, 2)
 	elif inv_open and nav_active and idx == inv_cursor:
-		st = _flat(HOVER_BG, ACCENT, 2)
+		st = _slot_box(HOVER_BG, ACCENT, 2)
 	else:
-		st = _flat(SLOT_BG, LINE, 1)
+		st = _slot_box(SLOT_BG, LINE, 1)
 	slot_panels[idx].add_theme_stylebox_override("panel", st)
 
 func _refresh_selected() -> void:
+	_refresh_slots()
+	_update_detail()
+
+func _refresh_slots() -> void:
 	for i in slot_panels.size():
 		_style_slot(i)
 
 func _pop_slot(idx: int) -> void:
 	var ic: TextureRect = slot_icons[idx]
+	ic.pivot_offset = ic.size * 0.5
 	ic.scale = Vector2(0.45, 0.45)
 	var tw := create_tween()
 	tw.tween_property(ic, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _wobble(idx: int) -> void:
 	var ic: TextureRect = slot_icons[idx]
+	ic.pivot_offset = ic.size * 0.5
 	ic.rotation = 0.22
 	var tw := create_tween()
 	tw.tween_property(ic, "rotation", 0.0, 0.45).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
+
+# small bump on the cursor slot when the pad moves
+func _pulse_cursor() -> void:
+	var p: Control = slot_panels[inv_cursor]
+	p.scale = Vector2(1.08, 1.08)
+	var tw := create_tween()
+	tw.tween_property(p, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _swap_slots(a: int, b: int) -> void:
 	var tmp = items[a]
@@ -880,7 +1159,7 @@ func _swap_slots(a: int, b: int) -> void:
 	_draw_slot(b)
 	_wobble(a)
 	_wobble(b)
-	_update_headers()
+	_sync_inv()
 
 func _slot_get_drag(_at_pos: Vector2, idx: int) -> Variant:
 	if items[idx] == null:
@@ -914,10 +1193,12 @@ func _drop_slot(idx: int) -> void:
 	var it: Dictionary = items[idx]
 	_spawn_drop(it)
 	_rumble(0.1, 0.18, 0.1)
+	_toast("Dropped (%s)" % str(it["name"]), "Pick it up again with %s" % ("X" if pad_mode else "F"))
+	_flash_slot(idx)
 	if selected_slot == idx:
 		selected_slot = -1
-		_refresh_selected()
 	var ic: TextureRect = slot_icons[idx]
+	ic.pivot_offset = ic.size * 0.5
 	var tw := create_tween().set_parallel(true)
 	tw.tween_property(ic, "modulate:a", 0.0, 0.14)
 	tw.tween_property(ic, "scale", Vector2(0.4, 0.4), 0.14)
@@ -926,13 +1207,23 @@ func _drop_slot(idx: int) -> void:
 		ic.scale = Vector2.ONE
 		ic.modulate.a = 1.0
 		_draw_slot(idx)
-		_update_headers()
+		_sync_inv()
 	)
 
-# ---------- MENÚ CONTEXTUAL (click derecho) ----------
+# brief highlight on the slot that was dropped
+func _flash_slot(idx: int) -> void:
+	var p: PanelContainer = slot_panels[idx]
+	p.add_theme_stylebox_override("panel", _slot_box(HOVER_BG, ACCENT, 2))
+	var t := get_tree().create_timer(0.5)
+	t.timeout.connect(func() -> void:
+		if is_instance_valid(p):
+			_style_slot(idx)
+	)
+
+# ---------- MENÚ CONTEXTUAL (click derecho / Y) ----------
 func _build_ctx() -> void:
 	ctx_panel = PanelContainer.new()
-	ctx_panel.custom_minimum_size = Vector2(170, 0)
+	ctx_panel.custom_minimum_size = Vector2(150, 0)
 	ctx_panel.add_theme_stylebox_override("panel", _flat(Color(0.05, 0.055, 0.055, 0.98), LINE, 1))
 	ctx_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	ctx_panel.visible = false
@@ -942,12 +1233,13 @@ func _build_ctx() -> void:
 	v.add_theme_constant_override("separation", 0)
 	ctx_panel.add_child(v)
 
-	var head := _pad(12, 9, 12, 7)
-	ctx_title = _label("", 11, MUTED)
+	# item name small and muted, so the action is the main thing
+	var head := _pad(10, 6, 10, 4)
+	ctx_title = _label("", 9, MUTED)
 	head.add_child(ctx_title)
 	v.add_child(head)
 	v.add_child(_rule(LINE))
-	v.add_child(_flat_btn("Drop", _ctx_drop, Vector2(170, 34), 13, 12))
+	v.add_child(_flat_btn("Drop to ground", _ctx_drop, Vector2(150, 30), 12, 10))
 
 func _open_ctx(idx: int, at: Vector2) -> void:
 	if items[idx] == null:
@@ -955,11 +1247,18 @@ func _open_ctx(idx: int, at: Vector2) -> void:
 	ctx_slot = idx
 	ctx_title.text = str(items[idx]["name"]).to_lower()
 	var vp: Vector2 = main_viewport.get_visible_rect().size
-	ctx_panel.position = Vector2(minf(at.x, vp.x - 180.0), minf(at.y, vp.y - 80.0))
+	ctx_panel.position = Vector2(minf(at.x, vp.x - 170.0), minf(at.y, vp.y - 80.0))
 	ctx_panel.visible = true
 	ctx_panel.modulate.a = 0.0
 	var tw := create_tween()
 	tw.tween_property(ctx_panel, "modulate:a", 1.0, 0.12)
+
+# opens the menu next to the cursor slot (controller)
+func _open_ctx_cursor() -> void:
+	if items[inv_cursor] == null:
+		return
+	var r: Rect2 = slot_panels[inv_cursor].get_global_rect()
+	_open_ctx(inv_cursor, r.position + Vector2(r.size.x * 0.6, r.size.y * 0.6))
 
 func _close_ctx() -> void:
 	ctx_panel.visible = false
@@ -971,45 +1270,29 @@ func _ctx_drop() -> void:
 	_drop_slot(idx)
 
 # ---------- CURSOR DE INVENTARIO (mando) ----------
-func _visible_slot_ids() -> Array:
+func _cat_ids(cat: int) -> Array:
 	var out: Array = []
-	for info in sec_info:
-		if info["grid"].visible:
-			for j in range(info["start"], info["start"] + info["count"]):
-				out.append(j)
+	var start: int = int(cat_start[cat])
+	var count: int = int(SECTIONS[cat]["cols"]) * int(SECTIONS[cat]["rows"])
+	for j in range(start, start + count):
+		out.append(j)
 	return out
 
-func _section_of(idx: int) -> int:
-	for i in sec_info.size():
-		var info: Dictionary = sec_info[i]
-		if idx >= info["start"] and idx < info["start"] + info["count"]:
-			return i
-	return 0
-
-func _cols_of(idx: int) -> int:
-	return int(SECTIONS[_section_of(idx)]["cols"])
-
-func _ensure_cursor() -> void:
-	var ids: Array = _visible_slot_ids()
-	if ids.is_empty():
-		return
-	if not ids.has(inv_cursor):
-		inv_cursor = ids[0]
-
 func _inv_move(dx: int, dy: int) -> void:
-	var ids: Array = _visible_slot_ids()
-	if ids.is_empty():
-		return
+	var ids: Array = _cat_ids(active_cat)
 	var pos: int = ids.find(inv_cursor)
 	if pos == -1:
 		pos = 0
+	var cols: int = int(SECTIONS[active_cat]["cols"])
 	if dx != 0:
 		pos = clampi(pos + dx, 0, ids.size() - 1)
 	elif dy != 0:
-		pos = clampi(pos + dy * _cols_of(ids[pos]), 0, ids.size() - 1)
-	inv_cursor = ids[pos]
+		pos = clampi(pos + dy * cols, 0, ids.size() - 1)
+	inv_cursor = int(ids[pos])
 	nav_active = true
+	_pulse_cursor()
 	_refresh_focus()
+	_update_detail()
 
 func _inv_accept() -> void:
 	if selected_slot == -1:
@@ -1023,16 +1306,54 @@ func _inv_accept() -> void:
 		selected_slot = -1
 	_refresh_selected()
 
-func _reveal_slot() -> void:
-	if not inv_open or inv_cursor >= slot_panels.size():
+# ---------- ANIMACIÓN DEL INVENTARIO ----------
+func _toggle_inventory() -> void:
+	if pause_open:
 		return
-	var slot: Control = slot_panels[inv_cursor]
-	if not is_instance_valid(slot):
-		return
-	inv_scroll.ensure_control_visible(slot)
-	# keep the smooth scroll from fighting the jump
-	scroll_target = float(inv_scroll.scroll_vertical)
-	scroll_f = scroll_target
+	inv_open = not inv_open
+	_refresh_mouse()
+	_close_ctx()
+	selected_slot = -1
+	_set_blur(inv_open)
+	var vp: Vector2 = main_viewport.get_visible_rect().size
+	if inv_tween:
+		inv_tween.kill()
+	inv_tween = create_tween().set_parallel(true)
+
+	if inv_open:
+		nav_active = pad_mode
+		_ensure_cursor()
+		_sync_inv()
+		_place_inv()
+		inv_panel.visible = true
+		inv_panel.modulate.a = 0.0
+		inv_panel.position.x = vp.x + 24.0
+		inv_tween.tween_property(inv_panel, "position:x", vp.x - INV_WIDTH - INV_MARGIN, 0.5).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		inv_tween.tween_property(inv_panel, "modulate:a", 1.0, 0.25)
+		# header, vitals, tabs, detail and footer fade in one after another
+		for i in anim_nodes.size():
+			var n: Control = anim_nodes[i]
+			n.modulate.a = 0.0
+			inv_tween.tween_property(n, "modulate:a", 1.0, 0.25).set_delay(0.08 + i * 0.05)
+		# the active category's slots fade in row by row
+		var ids: Array = _cat_ids(active_cat)
+		for k in ids.size():
+			var sp: Control = slot_panels[ids[k]]
+			sp.modulate.a = 0.0
+			inv_tween.tween_property(sp, "modulate:a", 1.0, 0.2).set_delay(0.2 + k * 0.02)
+		# re-measure once the chips are built (keeps the card centred)
+		call_deferred("_place_inv", false)
+	else:
+		nav_active = false
+		inv_tween.tween_property(inv_panel, "position:x", vp.x + 24.0, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		inv_tween.tween_property(inv_panel, "modulate:a", 0.0, 0.3)
+		inv_tween.chain().tween_callback(func() -> void: inv_panel.visible = false)
+	_refresh_focus()
+
+func _ensure_cursor() -> void:
+	var ids: Array = _cat_ids(active_cat)
+	if not ids.has(inv_cursor):
+		inv_cursor = int(ids[0])
 
 # ---------- MENÚ PAUSA ----------
 func _build_pause() -> void:
@@ -1117,27 +1438,20 @@ func _page_box(title: String) -> VBoxContainer:
 	v.add_child(_label(title, 13, MUTED))
 	return v
 
-# one scrollable area per tab (or per page); only the visible one scrolls
-func _new_tab(parent: Control, register: bool = true) -> VBoxContainer:
+# one scroll area; returns the box that holds the rows
+func _scroll_box(parent: Control) -> VBoxContainer:
 	var sc := ScrollContainer.new()
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sc.follow_focus = true
-	var bar: VScrollBar = sc.get_v_scroll_bar()
-	bar.custom_minimum_size = Vector2(3, 0)
-	bar.add_theme_stylebox_override("scroll", _flat(Color(1, 1, 1, 0.03)))
-	bar.add_theme_stylebox_override("grabber", _flat(Color(0.42, 0.43, 0.41)))
-	bar.add_theme_stylebox_override("grabber_highlight", _flat(Color(0.7, 0.7, 0.67)))
-	bar.add_theme_stylebox_override("grabber_pressed", _flat(Color(0.7, 0.7, 0.67)))
+	_style_scrollbar(sc.get_v_scroll_bar())
 	parent.add_child(sc)
 
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 0)
 	sc.add_child(box)
-	if register:
-		tab_bodies.append(sc)
 	return box
 
 func _tab_style(on: bool) -> StyleBoxFlat:
@@ -1154,16 +1468,56 @@ func _tab_button(text: String, i: int) -> Button:
 	b.pressed.connect(func() -> void: _select_tab(i))
 	return b
 
-func _select_tab(i: int) -> void:
-	if tab_bodies.is_empty():
+# highlights a settings tab; jump = also scroll its section to the top
+func _select_tab(i: int, jump: bool = true) -> void:
+	if tab_buttons.is_empty():
 		return
-	current_tab = wrapi(i, 0, tab_bodies.size())
-	for k in tab_bodies.size():
+	current_tab = wrapi(i, 0, tab_buttons.size())
+	for k in tab_buttons.size():
 		var on: bool = k == current_tab
-		tab_bodies[k].visible = on
 		_set_base(tab_buttons[k], _tab_style(on))
 		tab_buttons[k].add_theme_color_override("font_color", TEXT if on else MUTED)
-	_nav_focus_refresh()
+	if jump:
+		_scroll_to_section(current_tab)
+
+func _scroll_to_section(i: int) -> void:
+	if set_scroll == null or i >= set_heads.size():
+		return
+	var target: float = maxf(float(set_heads[i].position.y) - 4.0, 0.0)
+	if set_jump_tween:
+		set_jump_tween.kill()
+	set_jumping = true
+	set_jump_tween = create_tween()
+	set_jump_tween.tween_method(_set_scroll_y, float(set_scroll.scroll_vertical), target, 0.35).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	set_jump_tween.tween_callback(func() -> void: set_jumping = false)
+
+func _set_scroll_y(v: float) -> void:
+	set_scroll.scroll_vertical = int(round(v))
+
+# while scrolling by hand, the tab row follows the section on top
+func _sync_settings_tab() -> void:
+	if set_jumping or set_scroll == null or set_heads.is_empty():
+		return
+	var y: float = float(set_scroll.scroll_vertical) + 40.0
+	var idx: int = 0
+	for i in set_heads.size():
+		if float(set_heads[i].position.y) <= y:
+			idx = i
+	if idx != current_tab:
+		_select_tab(idx, false)
+
+func _add_section(title: String, rows: Array) -> void:
+	if set_heads.size() > 0:
+		var gap := Control.new()
+		gap.custom_minimum_size = Vector2(0, 26)
+		set_box.add_child(gap)
+	var head := _label(title, 11, MUTED)
+	head.custom_minimum_size = Vector2(0, 22)
+	head.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	set_box.add_child(head)
+	set_heads.append(head)
+	for r in rows:
+		set_box.add_child(r)
 
 # ---- rows and controls ----
 func _row(title: String, field: Control) -> Control:
@@ -1270,9 +1624,8 @@ func _build_pages() -> void:
 	var m := _pad(48, 40, 40, 30)
 	page_panel.add_child(m)
 
-	# ---- SETTINGS ----
+	# ---- SETTINGS: one continuous scroll, tabs jump to their section ----
 	var sp := _page_box("SETTINGS")
-	sp.visible = false
 	m.add_child(sp)
 
 	var tab_row := HBoxContainer.new()
@@ -1280,51 +1633,54 @@ func _build_pages() -> void:
 	sp.add_child(tab_row)
 	sp.add_child(_rule(LINE))
 
-	var names: Array = ["DISPLAY", "GAMEPLAY", "CONTROLS", "AUDIO", "INTERFACE"]
-	for i in names.size():
-		var tb := _tab_button(str(names[i]), i)
+	for i in SETTING_TABS.size():
+		var tb := _tab_button(str(SETTING_TABS[i]), i)
 		tab_row.add_child(tb)
 		tab_buttons.append(tb)
 
-	var disp := _new_tab(sp)
-	disp.add_child(_row("Display mode", _choice_field("display", ["Windowed", "Fullscreen", "Borderless"])))
-	disp.add_child(_row("VSync", _toggle_field("vsync")))
-	disp.add_child(_row("FPS cap", _slider_field("fps", 0.0, 240.0, 5.0)))
-	disp.add_child(_row("Show FPS", _toggle_field("show_fps")))
-	disp.add_child(_row("Field of view", _slider_field("fov", 60.0, 100.0, 1.0)))
+	set_box = _scroll_box(sp)
+	set_scroll = set_box.get_parent() as ScrollContainer
 
-	var game := _new_tab(sp)
-	game.add_child(_row("Mouse sensitivity", _slider_field("sens", 0.2, 3.0, 0.05)))
-	game.add_child(_row("Invert mouse Y", _toggle_field("invert_y")))
-	game.add_child(_row("Toggle crouch", _toggle_field("crouch_toggle")))
-	game.add_child(_row("Head bob", _slider_field("head_bob", 0.0, 1.5, 0.05)))
-	game.add_child(_row("Camera shake", _slider_field("cam_shake", 0.0, 1.5, 0.05)))
-
-	var ctl := _new_tab(sp)
-	ctl.add_child(_row("Stick look speed", _slider_field("pad_sens", 0.2, 3.0, 0.05)))
-	ctl.add_child(_row("Stick deadzone", _slider_field("pad_deadzone", 0.05, 0.5, 0.01)))
-	ctl.add_child(_row("Controller rumble", _toggle_field("rumble")))
-
-	var aud := _new_tab(sp)
-	aud.add_child(_row("Master volume", _slider_field("volume", 0.0, 1.0, 0.01)))
-	aud.add_child(_row("Mute when unfocused", _toggle_field("mute_unfocused")))
-
-	var ifc := _new_tab(sp)
-	ifc.add_child(_row("Crosshair", _toggle_field("crosshair")))
-	ifc.add_child(_row("Stamina bar", _toggle_field("show_bar")))
-	ifc.add_child(_row("State label", _toggle_field("show_state")))
-	ifc.add_child(_row("Vignette", _slider_field("vignette", 0.0, 1.5, 0.05)))
-	ifc.add_child(_row("Menu blur", _toggle_field("menu_blur")))
+	_add_section("DISPLAY", [
+		_row("Display mode", _choice_field("display", ["Windowed", "Fullscreen", "Borderless"])),
+		_row("VSync", _toggle_field("vsync")),
+		_row("FPS cap", _slider_field("fps", 0.0, 240.0, 5.0)),
+		_row("Show FPS", _toggle_field("show_fps")),
+		_row("Field of view", _slider_field("fov", 60.0, 100.0, 1.0)),
+	])
+	_add_section("GAMEPLAY", [
+		_row("Mouse sensitivity", _slider_field("sens", 0.2, 3.0, 0.05)),
+		_row("Invert mouse Y", _toggle_field("invert_y")),
+		_row("Toggle crouch", _toggle_field("crouch_toggle")),
+		_row("Head bob", _slider_field("head_bob", 0.0, 1.5, 0.05)),
+		_row("Camera shake", _slider_field("cam_shake", 0.0, 1.5, 0.05)),
+	])
+	_add_section("CONTROLS", [
+		_row("Stick look speed", _slider_field("pad_sens", 0.2, 3.0, 0.05)),
+		_row("Stick deadzone", _slider_field("pad_deadzone", 0.05, 0.5, 0.01)),
+		_row("Controller rumble", _toggle_field("rumble")),
+	])
+	_add_section("AUDIO", [
+		_row("Master volume", _slider_field("volume", 0.0, 1.0, 0.01)),
+		_row("Mute when unfocused", _toggle_field("mute_unfocused")),
+	])
+	_add_section("INTERFACE", [
+		_row("Crosshair", _toggle_field("crosshair")),
+		_row("Stamina bar", _toggle_field("show_bar")),
+		_row("State label", _toggle_field("show_state")),
+		_row("Vignette", _slider_field("vignette", 0.0, 1.5, 0.05)),
+		_row("Menu blur", _toggle_field("menu_blur")),
+	])
 
 	sp.add_child(_rule(LINE))
 	sp.add_child(_flat_btn("BACK", _back_to_menu, Vector2(0, 34), 13, 0))
 	pages["settings"] = sp
-	_select_tab(0)
+	_select_tab(0, false)
 
 	# ---- GRAPHICS ----
 	var gp := _page_box("GRAPHICS")
 	m.add_child(gp)
-	var gbody := _new_tab(gp, false)
+	var gbody := _scroll_box(gp)
 	gbody.add_child(_row("Quality", _choice_field("quality", ["Low", "Medium", "High", "Ultra"])))
 	gbody.add_child(_row("Shadows", _choice_field("shadows", ["Off", "Low", "High"])))
 	gbody.add_child(_row("Anti-aliasing", _choice_field("msaa", ["Off", "MSAA 2x", "MSAA 4x"])))
@@ -1344,6 +1700,9 @@ func _show_page(page: String) -> void:
 	menu_group.visible = false
 	for k in pages.keys():
 		pages[k].visible = (k == page)
+	if page == "settings":
+		set_scroll.scroll_vertical = 0
+		_select_tab(0, false)
 
 	var vp: Vector2 = main_viewport.get_visible_rect().size
 	page_panel.size = Vector2(PAGE_WIDTH, vp.y)
@@ -1440,8 +1799,6 @@ func _nav_focus_refresh() -> void:
 func _refresh_focus() -> void:
 	if inv_open:
 		_refresh_slots()
-		if nav_active:
-			call_deferred("_reveal_slot")
 		return
 	var target = null
 	if pause_open and nav_active:
@@ -1454,10 +1811,6 @@ func _refresh_focus() -> void:
 	if focused != null:
 		_set_focus(focused, true)
 		call_deferred("_reveal", focused)
-
-func _refresh_slots() -> void:
-	for i in slot_panels.size():
-		_style_slot(i)
 
 # keeps the focused row visible inside its ScrollContainer
 func _reveal(c) -> void:
@@ -1501,7 +1854,8 @@ func _poll_nav(delta: float) -> void:
 func _nav_step(dx: int, dy: int) -> void:
 	nav_active = true
 	if inv_open:
-		_inv_move(dx, dy)
+		if not ctx_panel.visible:
+			_inv_move(dx, dy)
 		return
 	if dy != 0:
 		var list: Array = _nav_items()
@@ -1530,6 +1884,9 @@ func _nav_adjust(c, dir: int) -> void:
 				c.pressed.emit()
 
 func _nav_accept() -> void:
+	if ctx_panel.visible:
+		_ctx_drop()
+		return
 	if inv_open:
 		_inv_accept()
 		return
@@ -1581,42 +1938,6 @@ func _build_version() -> void:
 	version_label.size = Vector2(136, 20)
 	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(version_label)
-
-# ---------- INVENTARIO (TAB) ----------
-func _toggle_inventory() -> void:
-	if pause_open:
-		return
-	inv_open = not inv_open
-	_refresh_mouse()
-	_close_ctx()
-	selected_slot = -1
-	_set_blur(inv_open)
-	var vp: Vector2 = main_viewport.get_visible_rect().size
-	if inv_tween:
-		inv_tween.kill()
-	inv_tween = create_tween().set_parallel(true)
-
-	if inv_open:
-		_ensure_cursor()
-		nav_active = pad_mode
-		inv_panel.visible = true
-		inv_panel.modulate.a = 0.0
-		inv_panel.position.x = vp.x
-		scroll_f = 0.0
-		scroll_target = 0.0
-		inv_scroll.scroll_vertical = 0
-		inv_tween.tween_property(inv_panel, "position:x", vp.x - INV_WIDTH, 0.45).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
-		inv_tween.tween_property(inv_panel, "modulate:a", 1.0, 0.25)
-		for i in sec_info.size():
-			var w: Control = sec_info[i]["wrap"]
-			w.modulate.a = 0.0
-			inv_tween.tween_property(w, "modulate:a", 1.0, 0.25).set_delay(0.12 + i * 0.07)
-	else:
-		nav_active = false
-		inv_tween.tween_property(inv_panel, "position:x", vp.x, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-		inv_tween.tween_property(inv_panel, "modulate:a", 0.0, 0.3)
-		inv_tween.chain().tween_callback(func() -> void: inv_panel.visible = false)
-	_refresh_focus()
 
 # ---------- GUARDAR Y APLICAR ----------
 func _fmt(key: String, v) -> String:
