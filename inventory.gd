@@ -1,22 +1,27 @@
 extends RefCounted
-# Backpack inventory: four item categories plus a CRAFT tab (Tab / Back).
+# Backpack inventory: categories, CRAFT tab, context menu and dropping.
+# The six hotbar slots are NOT drawn in this card. They are the cells of hotbar.gd,
+# which sit on the left of the screen while the inventory is open. Their global indices
+# are hot_start..hot_start+5, so the same drag / swap / cursor code works for both.
 # Slides in from the right. Built by ui.gd, which passes itself in as "ui".
-# Dropped items use the 3D model set for that item in the Inspector (UI node, item_models).
 
 const UI := preload("res://Scripts/ui.gd")
 const ItemIcons := preload("res://Scripts/item_icons.gd")
 const PICKUP_SCRIPT := preload("res://Scripts/pickup.gd")
 
-const INV_WIDTH: float = 460.0
+const INV_WIDTH: float = 400.0
 const INV_ALPHA: float = 0.8          # 20% transparent card
 const INV_MARGIN: float = 20.0
-const SLOT_SIZE: float = 60.0
+const SLOT_SIZE: float = 52.0
 const SLOT_GAP: int = 6
+const HOT_COUNT: int = 6              # must match COUNT in hotbar.gd
 const TAB_W: float = 50.0
-const TAB_H: float = 40.0
-const BODY_H: float = 270.0
+const TAB_H: float = 38.0
+const BODY_H: float = 250.0
 const CRAFT_TAB: int = 4
 const TAB_COUNT: int = 5
+const GHOST_SIZE: float = 46.0
+const FLY_TIME: float = 0.34
 
 const ITEM_DB: Dictionary = {
 	"WATER": {"color": Color(0.5, 0.3, 0.15), "w": 0.5, "desc": "Water in a metal canteen."},
@@ -56,6 +61,7 @@ const RECIPES: Array = [
 
 var ui
 var open: bool = false
+var hot_start: int = 0
 var panel: PanelContainer
 var weight_label: Label
 var tab_buttons: Array = []
@@ -70,7 +76,6 @@ var info_name: Label
 var info_meta: Label
 var info_desc: Label
 var craft_view: HBoxContainer
-var recipe_list: VBoxContainer
 var recipe_btns: Array = []
 var craft_title: Label
 var craft_desc: Label
@@ -93,14 +98,20 @@ var tab: int = 0
 var cursor: int = 0
 var selected_slot: int = -1
 var drag_from: int = -1
+var drop_hi: int = -1
 var recipe_idx: int = 0
 
 func setup(owner) -> void:
 	ui = owner
-	items.resize(_total_slots())
+	hot_start = _grid_total()
+	var total: int = hot_start + HOT_COUNT
+	items.resize(total)
+	slot_panels.resize(total)
+	slot_icons.resize(total)
 	for k in START_ITEMS.keys():
 		items[k] = make_item(str(START_ITEMS[k]))
 	_build_panel()
+	_bind_hotbar()
 	_build_ctx()
 	_set_tab(0, 0)
 
@@ -110,11 +121,14 @@ func make_item(n: String) -> Dictionary:
 	d["name"] = n
 	return d
 
-func _total_slots() -> int:
+func _grid_total() -> int:
 	var t: int = 0
 	for s in SECTIONS:
 		t += int(s["cols"]) * int(s["rows"])
 	return t
+
+func _is_hot(idx: int) -> bool:
+	return idx >= hot_start
 
 func _cat_ids(cat: int) -> Array:
 	var out: Array = []
@@ -145,6 +159,13 @@ func _free_slots() -> int:
 			c += 1
 	return c
 
+# hotbar access used by hotbar.gd
+func hot_item(i: int) -> Variant:
+	return items[hot_start + i]
+
+func hot_count() -> int:
+	return HOT_COUNT
+
 # returns the slot index used, or -1 when the inventory is full
 func add_item(it: Dictionary) -> int:
 	var slot: int = items.find(null)
@@ -168,13 +189,12 @@ func _build_panel() -> void:
 	panel.visible = false
 	ui.add_child(panel)
 
-	var m := UI.margin(24, 20, 24, 18)
+	var m := UI.margin(24, 18, 24, 16)
 	panel.add_child(m)
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 12)
+	root.add_theme_constant_override("separation", 10)
 	m.add_child(root)
 
-	# header: title and total weight
 	var top := HBoxContainer.new()
 	var title := UI.label("INVENTORY", 14, UI.TEXT)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -186,7 +206,6 @@ func _build_panel() -> void:
 	root.add_child(_build_tab_row())
 	root.add_child(UI.rule(UI.LINE))
 
-	# body: items view and crafting view share the same height
 	var body := VBoxContainer.new()
 	body.custom_minimum_size = Vector2(0, BODY_H)
 	root.add_child(body)
@@ -201,6 +220,26 @@ func _build_panel() -> void:
 	footer.add_theme_constant_override("h_separation", 16)
 	footer.add_theme_constant_override("v_separation", 6)
 	root.add_child(footer)
+
+# the hotbar cells on screen become inventory slots hot_start..hot_start+5
+func _bind_hotbar() -> void:
+	var hb = ui.hotbar
+	for i in HOT_COUNT:
+		var idx: int = hot_start + i
+		var p: Panel = hb.panel_at(i)
+		slot_panels[idx] = p
+		slot_icons[idx] = hb.icon_at(i)
+		p.set_drag_forwarding(
+			Callable(self, "_slot_get_drag").bind(idx),
+			Callable(self, "_slot_can_drop").bind(idx),
+			Callable(self, "_slot_drop").bind(idx))
+		p.mouse_entered.connect(func() -> void:
+			_hover(p, true)
+			_peek(idx)
+		)
+		p.mouse_exited.connect(func() -> void: _hover(p, false))
+		p.gui_input.connect(_slot_gui.bind(idx))
+		_draw_slot(idx)
 
 func _build_tab_row() -> Control:
 	var row := HBoxContainer.new()
@@ -244,7 +283,6 @@ func _build_items_view() -> VBoxContainer:
 	catrow.add_child(cat_count)
 	v.add_child(catrow)
 
-	# the host keeps the height of the tallest grid so the card never jumps
 	grid_host = VBoxContainer.new()
 	var max_rows: int = 0
 	for sec in SECTIONS:
@@ -297,7 +335,7 @@ func _build_craft_view() -> HBoxContainer:
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 18)
 
-	recipe_list = VBoxContainer.new()
+	var recipe_list := VBoxContainer.new()
 	recipe_list.custom_minimum_size = Vector2(150, 0)
 	recipe_list.add_theme_constant_override("separation", 4)
 	h.add_child(recipe_list)
@@ -365,7 +403,7 @@ func _set_tab(i: int, dir: int) -> void:
 	var next: int = wrapi(i, 0, TAB_COUNT)
 	if next == tab and dir != 0:
 		return
-	if tab < CRAFT_TAB:
+	if tab < CRAFT_TAB and not _is_hot(cursor):
 		cat_cursor[tab] = cursor
 	tab = next
 	selected_slot = -1
@@ -408,7 +446,7 @@ func _pop_tab(i: int) -> void:
 	var b: Button = tab_buttons[i]
 	b.pivot_offset = Vector2(TAB_W, TAB_H) * 0.5
 	b.scale = Vector2(1.12, 1.12)
-	var tw := b.create_tween()
+	var tw: Tween = b.create_tween()
 	tw.tween_property(b, "scale", Vector2.ONE, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _fade_view() -> void:
@@ -471,13 +509,13 @@ func _update_footer() -> void:
 	var pairs: Array
 	if tab == CRAFT_TAB:
 		if pad:
-			pairs = [["D-pad", "Choose"], ["A", "Craft"], ["B", "Close"]]
+			pairs = [["D-pad", "Choose"], ["A", "Craft"], ["LB / RB", "Tabs"], ["B", "Close"]]
 		else:
-			pairs = [["Up/Down", "Choose"], ["Enter", "Craft"], ["Tab", "Close"]]
+			pairs = [["Up/Down", "Choose"], ["Enter", "Craft"], ["Q / E", "Tabs"], ["Tab", "Close"]]
 	elif pad:
-		pairs = [["D-pad", "Move"], ["A", "Grab"], ["X", "Drop"], ["Y", "Options"], ["LB", "Prev"], ["RB", "Next"], ["B", "Close"]]
+		pairs = [["D-pad", "Move"], ["A", "Grab"], ["X", "Drop"], ["Y", "Options"], ["LB / RB", "Tabs"], ["B", "Close"]]
 	else:
-		pairs = [["Drag", "Move"], ["Right-click", "Options"], ["Q", "Prev"], ["E", "Next"], ["Tab", "Close"]]
+		pairs = [["Drag", "Move"], ["Right-click", "Options"], ["Q / E", "Tabs"], ["1-6", "Hotbar"], ["Tab", "Close"]]
 	for pr in pairs:
 		footer.add_child(_chip_pair(str(pr[0]), str(pr[1])))
 
@@ -490,7 +528,10 @@ func _chip_pair(key_text: String, action: String) -> HBoxContainer:
 	pair.add_child(l)
 	return pair
 
-# ---------- SLOTS ----------
+func refresh_hints() -> void:
+	_update_footer()
+
+# ---------- GRID SLOTS (the hotbar cells are bound in _bind_hotbar) ----------
 func _make_slot(idx: int) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = Vector2(SLOT_SIZE, SLOT_SIZE)
@@ -515,13 +556,15 @@ func _make_slot(idx: int) -> PanelContainer:
 	p.mouse_exited.connect(func() -> void: _hover(p, false))
 	p.gui_input.connect(_slot_gui.bind(idx))
 
-	slot_panels.append(p)
-	slot_icons.append(icon)
+	slot_panels[idx] = p
+	slot_icons[idx] = icon
 	_draw_slot(idx)
 	return p
 
+const SLOT_SIZE_CONST: float = SLOT_SIZE
+
 func _hover(p: Control, on: bool) -> void:
-	var tw := p.create_tween()
+	var tw: Tween = p.create_tween()
 	tw.tween_property(p, "scale", Vector2(1.04, 1.04) if on else Vector2.ONE, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 # hovering a slot shows its item in the info line
@@ -540,11 +583,17 @@ func _draw_slot(idx: int) -> void:
 		ic.texture = ItemIcons.get_icon(str(it["name"]), it["color"])
 	_style_slot(idx)
 
-# selected = grabbed with A / click; cursor = pad position (only while a pad is in use)
+# selected = grabbed; drop_hi = drag target; cursor = pad position (only while a pad is in use)
+# hotbar cells keep their own look while the inventory is closed
 func _style_slot(idx: int) -> void:
+	if _is_hot(idx) and not open:
+		ui.hotbar.restyle(idx - hot_start)
+		return
 	var st: StyleBoxFlat
 	if idx == selected_slot:
 		st = UI.panel_box(Color(0.2, 0.2, 0.19, 1.0), UI.ACCENT, 2, 7)
+	elif idx == drop_hi:
+		st = UI.panel_box(UI.HOVER_BG, UI.ACCENT, 2, 7)
 	elif ui.pad_mode and open and tab < CRAFT_TAB and idx == cursor:
 		st = UI.panel_box(UI.HOVER_BG, UI.ACCENT, 2, 7)
 	else:
@@ -559,31 +608,47 @@ func _pop_slot(idx: int) -> void:
 	var ic: TextureRect = slot_icons[idx]
 	ic.pivot_offset = ic.size * 0.5
 	ic.scale = Vector2(0.45, 0.45)
-	var tw := ic.create_tween()
+	var tw: Tween = ic.create_tween()
 	tw.tween_property(ic, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 func _wobble(idx: int) -> void:
 	var ic: TextureRect = slot_icons[idx]
 	ic.pivot_offset = ic.size * 0.5
 	ic.rotation = 0.22
-	var tw := ic.create_tween()
+	var tw: Tween = ic.create_tween()
 	tw.tween_property(ic, "rotation", 0.0, 0.45).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)
 
 func _pulse_cursor() -> void:
 	var p: Control = slot_panels[cursor]
 	p.scale = Vector2(1.08, 1.08)
-	var tw := p.create_tween()
+	var tw: Tween = p.create_tween()
 	tw.tween_property(p, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 # brief highlight on the slot that was just dropped
 func _flash_slot(idx: int) -> void:
-	var p: PanelContainer = slot_panels[idx]
+	var p: Control = slot_panels[idx]
 	p.add_theme_stylebox_override("panel", UI.panel_box(UI.HOVER_BG, UI.ACCENT, 2, 7))
 	var t: SceneTreeTimer = ui.get_tree().create_timer(0.5)
 	t.timeout.connect(func() -> void:
 		if is_instance_valid(p):
 			_style_slot(idx)
 	)
+
+func _set_drop_hi(idx: int) -> void:
+	if idx == drop_hi:
+		return
+	var old: int = drop_hi
+	drop_hi = idx
+	if old >= 0:
+		_style_slot(old)
+	if idx >= 0:
+		_style_slot(idx)
+
+func _clear_drop_hi() -> void:
+	var old: int = drop_hi
+	drop_hi = -1
+	if old >= 0:
+		_style_slot(old)
 
 func _swap(a: int, b: int) -> void:
 	var tmp = items[a]
@@ -595,31 +660,116 @@ func _swap(a: int, b: int) -> void:
 	_wobble(b)
 	_sync()
 
+# swap plus a ghost icon that flies from the source slot to the target
+func _fly_swap(from: int, to: int) -> void:
+	var moving = items[from]
+	var start_pos: Vector2 = slot_panels[from].get_global_rect().get_center()
+	var end_pos: Vector2 = slot_panels[to].get_global_rect().get_center()
+	_swap(from, to)
+	if moving == null:
+		return
+
+	var ghost := TextureRect.new()
+	ghost.texture = ItemIcons.get_icon(str(moving["name"]), moving["color"])
+	ghost.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ghost.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ghost.size = Vector2(GHOST_SIZE, GHOST_SIZE)
+	ghost.pivot_offset = ghost.size * 0.5
+	ghost.scale = Vector2(1.15, 1.15)
+	ghost.position = start_pos - ghost.size * 0.5
+	ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(ghost)
+
+	slot_icons[to].modulate.a = 0.0
+	var tw: Tween = ghost.create_tween().set_parallel(true)
+	tw.tween_property(ghost, "position", end_pos - ghost.size * 0.5, FLY_TIME).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	tw.tween_property(ghost, "scale", Vector2.ONE, FLY_TIME).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.chain().tween_callback(func() -> void:
+		if is_instance_valid(ghost):
+			ghost.queue_free()
+		if is_instance_valid(slot_icons[to]):
+			slot_icons[to].modulate.a = 1.0
+			_pop_slot(to)
+	)
+
 func _slot_get_drag(_at_pos: Vector2, idx: int) -> Variant:
 	if items[idx] == null:
 		return null
 	drag_from = idx
-	var prev := TextureRect.new()
-	prev.texture = ItemIcons.get_icon(str(items[idx]["name"]), items[idx]["color"])
-	prev.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	prev.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	prev.custom_minimum_size = Vector2(56, 56)
+	var it: Dictionary = items[idx]
+
+	# drag preview: small card with the icon and the name, pops in
+	var prev := PanelContainer.new()
+	prev.add_theme_stylebox_override("panel", UI.panel_box(Color(0.1, 0.105, 0.1, 0.92), UI.ACCENT, 1, 6))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 2)
+	prev.add_child(v)
+	var ic := TextureRect.new()
+	ic.texture = ItemIcons.get_icon(str(it["name"]), it["color"])
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.custom_minimum_size = Vector2(44, 44)
+	v.add_child(ic)
+	var nm := UI.label(str(it["name"]), 9, UI.TEXT)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(nm)
 	slot_panels[idx].set_drag_preview(prev)
+	call_deferred("_pop_preview", prev)
 	return {"from": idx}
 
-func _slot_can_drop(_at_pos: Vector2, data: Variant, _idx: int) -> bool:
-	return data is Dictionary and data.has("from")
+func _pop_preview(prev: Control) -> void:
+	if not is_instance_valid(prev):
+		return
+	prev.pivot_offset = prev.size * 0.5
+	prev.scale = Vector2(0.8, 0.8)
+	var tw: Tween = prev.create_tween()
+	tw.tween_property(prev, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func _slot_can_drop(_at_pos: Vector2, data: Variant, idx: int) -> bool:
+	var ok: bool = data is Dictionary and (data as Dictionary).has("from")
+	if ok:
+		_set_drop_hi(idx)
+	return ok
 
 func _slot_drop(_at_pos: Vector2, data: Variant, idx: int) -> void:
-	var from: int = int(data["from"])
+	var from: int = int((data as Dictionary)["from"])
 	drag_from = -1
+	_clear_drop_hi()
 	if from != idx:
-		_swap(from, idx)
+		_fly_swap(from, idx)
 
 func _slot_gui(ev: InputEvent, idx: int) -> void:
-	if ev is InputEventMouseButton and ev.is_pressed():
-		if (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_RIGHT:
-			open_ctx(idx, ui.get_viewport().get_mouse_position())
+	if not (ev is InputEventMouseButton) or not ev.is_pressed():
+		return
+	var mb := ev as InputEventMouseButton
+	if mb.button_index == MOUSE_BUTTON_RIGHT:
+		open_ctx(idx, ui.get_viewport().get_mouse_position())
+	elif mb.button_index == MOUSE_BUTTON_LEFT and mb.shift_pressed:
+		_quick_move(idx)
+
+# shift + click: move to the first free slot of the other section (backpack <-> hotbar)
+func _quick_move(idx: int) -> void:
+	if items[idx] == null:
+		return
+	var lo: int = 0
+	var hi: int = hot_start - 1
+	if not _is_hot(idx):
+		lo = hot_start
+		hi = hot_start + HOT_COUNT - 1
+	var target: int = -1
+	for j in range(lo, hi + 1):
+		if items[j] == null:
+			target = j
+			break
+	if target == -1:
+		ui.toast("No room", "That section is full")
+		ui.rumble(0.05, 0.1, 0.1)
+		return
+	if selected_slot == idx:
+		selected_slot = -1
+	_fly_swap(idx, target)
+	_refresh_slots()
+	_update_info()
 
 # ---------- ITEM ACTIONS ----------
 func drop_slot(idx: int) -> void:
@@ -634,7 +784,7 @@ func drop_slot(idx: int) -> void:
 		selected_slot = -1
 	var ic: TextureRect = slot_icons[idx]
 	ic.pivot_offset = ic.size * 0.5
-	var tw := ic.create_tween().set_parallel(true)
+	var tw: Tween = ic.create_tween().set_parallel(true)
 	tw.tween_property(ic, "modulate:a", 0.0, 0.14)
 	tw.tween_property(ic, "scale", Vector2(0.4, 0.4), 0.14)
 	tw.chain().tween_callback(func() -> void:
@@ -658,22 +808,23 @@ func _spawn_drop(it: Dictionary) -> void:
 	pk.setup(it.duplicate(), player.global_position + fwd * 0.9 + Vector3.UP * 0.9, fwd * 1.4 + Vector3.UP * 1.2)
 	_swap_pickup_model(pk, str(it["name"]))
 
-# replaces the default cube with the model set for this item in the Inspector (UI node, item_models)
+# uses the model set for this item in the Inspector (UI node, groups per item)
 func _swap_pickup_model(pk: Node, item_name: String) -> void:
-	var data: ItemModelData = ui.get_item_model(item_name)
-	if data == null or data.model == null:
+	var info: Dictionary = ui.get_item_model(item_name)
+	if info.is_empty():
 		return
+	var scene: PackedScene = info["model"]
 	for c in pk.get_children():
 		if c is MeshInstance3D:
 			c.queue_free()
-	var model: Node3D = data.model.instantiate() as Node3D
+	var model: Node3D = scene.instantiate() as Node3D
 	if model == null:
 		return
-	model.scale = Vector3.ONE * data.model_scale
-	model.position = data.offset
+	model.scale = Vector3.ONE * float(info["scale"])
+	model.position = info["offset"]
 	pk.add_child(model)
 
-# pad A: grab, place or swap; on the CRAFT tab, craft the selected recipe
+# A / Enter: grab, place or swap. On the CRAFT tab, craft the selected recipe.
 func _accept() -> void:
 	if tab == CRAFT_TAB:
 		_craft_selected()
@@ -685,28 +836,52 @@ func _accept() -> void:
 	elif selected_slot == cursor:
 		selected_slot = -1
 	else:
-		_swap(selected_slot, cursor)
+		_fly_swap(selected_slot, cursor)
 		selected_slot = -1
 	_refresh_slots()
 	_update_info()
 
+# keys 1-6 while an item is grabbed: put it into that hotbar slot
+func _place_in_hot(i: int) -> void:
+	if selected_slot == -1:
+		return
+	var target: int = hot_start + i
+	if selected_slot != target:
+		_fly_swap(selected_slot, target)
+	selected_slot = -1
+	cursor = target
+	_refresh_slots()
+	_update_info()
+
+# D-pad / arrows. Moves through the grid, and from the top row up into the hotbar cells.
 func _move(dx: int, dy: int) -> void:
-	var ids: Array = _cat_ids(tab)
-	var pos: int = ids.find(cursor)
-	if pos == -1:
-		pos = 0
-	var cols: int = int(SECTIONS[tab]["cols"])
-	if dx != 0:
-		pos = clampi(pos + dx, 0, ids.size() - 1)
-	elif dy != 0:
-		pos = clampi(pos + dy * cols, 0, ids.size() - 1)
-	cursor = int(ids[pos])
+	if _is_hot(cursor):
+		var hi: int = cursor - hot_start
+		if dx != 0:
+			hi = clampi(hi + dx, 0, HOT_COUNT - 1)
+			cursor = hot_start + hi
+		elif dy > 0:
+			cursor = int(_cat_ids(tab)[0])
+	else:
+		var ids: Array = _cat_ids(tab)
+		var pos: int = ids.find(cursor)
+		if pos == -1:
+			pos = 0
+		var cols: int = int(SECTIONS[tab]["cols"])
+		if dx != 0:
+			pos = clampi(pos + dx, 0, ids.size() - 1)
+			cursor = int(ids[pos])
+		elif dy < 0 and pos < cols:
+			cursor = hot_start + mini(pos, HOT_COUNT - 1)
+		elif dy != 0:
+			pos = clampi(pos + dy * cols, 0, ids.size() - 1)
+			cursor = int(ids[pos])
 	_pulse_cursor()
 	_refresh_slots()
 	_update_info()
 
 func _ensure_cursor() -> void:
-	if tab >= CRAFT_TAB:
+	if tab >= CRAFT_TAB or _is_hot(cursor):
 		return
 	var ids: Array = _cat_ids(tab)
 	if not ids.has(cursor):
@@ -802,18 +977,18 @@ func place(vp: Vector2, set_x: bool = true) -> void:
 func _settle(vp: Vector2) -> void:
 	place(vp, false)
 
+func _fade_in(c: Control, delay: float) -> void:
+	c.modulate.a = 0.0
+	var tw: Tween = c.create_tween()
+	tw.tween_property(c, "modulate:a", 1.0, 0.18).set_delay(delay)
+
 func _cascade() -> void:
 	if tab == CRAFT_TAB:
-		craft_view.modulate.a = 0.0
-		var t: Tween = ui.create_tween()
-		t.tween_property(craft_view, "modulate:a", 1.0, 0.3).set_delay(0.12)
+		_fade_in(craft_view, 0.12)
 		return
 	var ids: Array = _cat_ids(tab)
 	for k in ids.size():
-		var sp: Control = slot_panels[ids[k]]
-		sp.modulate.a = 0.0
-		var tw: Tween = ui.create_tween()
-		tw.tween_property(sp, "modulate:a", 1.0, 0.18).set_delay(0.12 + k * 0.02)
+		_fade_in(slot_panels[ids[k]], 0.14 + k * 0.015)
 
 func toggle() -> void:
 	open = not open
@@ -828,6 +1003,7 @@ func toggle() -> void:
 
 	if open:
 		_ensure_cursor()
+		_refresh_slots()
 		_sync()
 		_update_footer()
 		panel.visible = true
@@ -839,6 +1015,7 @@ func toggle() -> void:
 		_cascade()
 		call_deferred("_settle", vp)
 	else:
+		_refresh_slots()
 		slide_tween.tween_property(panel, "position:x", vp.x + 24.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 		slide_tween.parallel().tween_property(panel, "modulate:a", 0.0, 0.28)
 		slide_tween.tween_callback(func() -> void: panel.visible = false)
@@ -856,7 +1033,7 @@ func open_ctx(idx: int, at: Vector2) -> void:
 	ctx_panel.position = Vector2(minf(at.x, vp.x - 170.0), minf(at.y, vp.y - 80.0))
 	ctx_panel.visible = true
 	ctx_panel.modulate.a = 0.0
-	var tw := ctx_panel.create_tween()
+	var tw: Tween = ctx_panel.create_tween()
 	tw.tween_property(ctx_panel, "modulate:a", 1.0, 0.12)
 
 # pad Y: opens the menu next to the cursor slot
@@ -892,10 +1069,10 @@ func handle_input(event: InputEvent) -> bool:
 			return true
 		return false
 
-	if event.is_action_pressed("lean_left"):
+	if event.is_action_pressed("tab_prev"):
 		_set_tab(tab - 1, -1)
 		return true
-	if event.is_action_pressed("lean_right"):
+	if event.is_action_pressed("tab_next"):
 		_set_tab(tab + 1, 1)
 		return true
 	if event.is_action_pressed("ui_accept"):
@@ -909,6 +1086,10 @@ func handle_input(event: InputEvent) -> bool:
 			return true
 		ui.toggle_inventory()
 		return true
+	for i in HOT_COUNT:
+		if event.is_action_pressed("hotbar_%d" % (i + 1)) and selected_slot != -1:
+			_place_in_hot(i)
+			return true
 	if ui.pad_mode and event.is_action_pressed("interact") and tab < CRAFT_TAB:
 		drop_slot(cursor)
 		return true
@@ -922,10 +1103,12 @@ func handle_mouse(mb: InputEventMouseButton) -> void:
 	if has_ctx() and mb.pressed and not ctx_panel.get_global_rect().has_point(mb.position):
 		close_ctx()
 	if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and drag_from >= 0:
-		# let the GUI finish the drop first, then check where it landed
+		# let the GUI finish the drop first (a drop on a slot clears drag_from already)
 		call_deferred("_finish_drag", mb.position)
 
+# released somewhere that is not a slot: outside the card means drop to the world
 func _finish_drag(pos: Vector2) -> void:
+	_clear_drop_hi()
 	if drag_from < 0:
 		return
 	var from: int = drag_from
@@ -933,7 +1116,7 @@ func _finish_drag(pos: Vector2) -> void:
 	if not panel.get_global_rect().has_point(pos):
 		drop_slot(from)
 
-# arrows: move the slot cursor, or pick a recipe on the CRAFT tab
+# arrows / D-pad: move the cursor, or pick a recipe on the CRAFT tab
 func step(dx: int, dy: int) -> void:
 	if has_ctx():
 		return
@@ -943,6 +1126,3 @@ func step(dx: int, dy: int) -> void:
 		return
 	if dx != 0 or dy != 0:
 		_move(dx, dy)
-
-func refresh_hints() -> void:
-	_update_footer()
