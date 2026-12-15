@@ -1,7 +1,12 @@
 extends CanvasLayer
-# Core UI for the player: HUD, vitals, prompt, toast, blur and settings storage.
-# The inventory (inventory.gd) and the pause / settings pages (pause_settings.gd)
-# are built from here and receive this node as "ui".
+# Core UI for the player: stamina, state, prompt, toast, FPS, blur, crosshair,
+# settings storage and the shared style helpers.
+# Subsystems are built from here and receive this node as "ui":
+#   health_hud.gd      health and shield (bottom-left)            -> ui.health_hud
+#   hotbar.gd          six hotbar slots (bottom-centre), keys 1-6 -> ui.hotbar
+#   inventory.gd       backpack, hotbar row, crafting, drop       -> ui.inv
+#   pause_settings.gd  pause menu, settings, graphics             -> ui.pause
+#   crosshair.gd       crosshair drawn in code                    -> ui.crosshair
 
 const SETTINGS_FILE: String = "user://settings.cfg"
 const GRAB_RANGE: float = 2.4
@@ -11,10 +16,16 @@ const TOAST_HIDE_X: float = -420.0
 const TOAST_Y: float = 28.0
 const NAV_FIRST: float = 0.28
 const NAV_REPEAT: float = 0.1
-const VIT_WIDTH: float = 240.0
-const LOW_HEALTH: float = 25.0
 const INVENTORY_SCRIPT: String = "res://Scripts/inventory.gd"
 const PAUSE_SCRIPT: String = "res://Scripts/pause_settings.gd"
+const HEALTH_SCRIPT: String = "res://Scripts/health_hud.gd"
+const HOTBAR_SCRIPT: String = "res://Scripts/hotbar.gd"
+const CROSSHAIR_SCRIPT: String = "res://Scripts/crosshair.gd"
+
+# hotbar modes, same values as MODE_* in hotbar.gd (kept here to avoid a cyclic preload)
+const HB_GAME: int = 0
+const HB_INVENTORY: int = 1
+const HB_PAUSE: int = 2
 
 # muted field palette: dark olive-grey, paper-white text, no glow
 const PANEL: Color = Color(0.055, 0.058, 0.056, 0.97)
@@ -29,8 +40,6 @@ const MUTED: Color = Color(0.52, 0.53, 0.5)
 const ACCENT: Color = Color(0.8, 0.78, 0.7)
 const BAR_FILL: Color = Color(0.78, 0.78, 0.75)
 const BAR_FULL: Color = Color(0.5, 0.5, 0.48)
-const HEALTH_COL: Color = Color(0.62, 0.36, 0.33)
-const SHIELD_COL: Color = Color(0.42, 0.56, 0.62)
 
 const VIG_SHADER: String = """
 shader_type canvas_item;
@@ -73,8 +82,51 @@ void fragment() {
 @export_group("Versión")
 @export var version_text: String = "0.0.1 ALPHA"
 
-@export_group("Objetos al tirar")
-@export var item_models: Array[ItemModelData] = []
+# ---- 3D models for dropped items. One group per item, set them in the Inspector ----
+@export_group("WATER")
+@export var water_model: PackedScene
+@export var water_scale: float = 1.0
+@export var water_offset: Vector3 = Vector3.ZERO
+
+@export_group("BOTTLE")
+@export var bottle_model: PackedScene
+@export var bottle_scale: float = 1.0
+@export var bottle_offset: Vector3 = Vector3.ZERO
+
+@export_group("RATION")
+@export var ration_model: PackedScene
+@export var ration_scale: float = 1.0
+@export var ration_offset: Vector3 = Vector3.ZERO
+
+@export_group("BAG (backpack)")
+@export var bag_model: PackedScene
+@export var bag_scale: float = 1.0
+@export var bag_offset: Vector3 = Vector3.ZERO
+
+@export_group("HERBS")
+@export var herbs_model: PackedScene
+@export var herbs_scale: float = 1.0
+@export var herbs_offset: Vector3 = Vector3.ZERO
+
+@export_group("MAG")
+@export var mag_model: PackedScene
+@export var mag_scale: float = 1.0
+@export var mag_offset: Vector3 = Vector3.ZERO
+
+@export_group("KIT")
+@export var kit_model: PackedScene
+@export var kit_scale: float = 1.0
+@export var kit_offset: Vector3 = Vector3.ZERO
+
+@export_group("KNIFE")
+@export var knife_model: PackedScene
+@export var knife_scale: float = 1.0
+@export var knife_offset: Vector3 = Vector3.ZERO
+
+@export_group("LIGHTER")
+@export var lighter_model: PackedScene
+@export var lighter_scale: float = 1.0
+@export var lighter_offset: Vector3 = Vector3.ZERO
 
 var player
 var main_viewport: Viewport
@@ -97,6 +149,13 @@ var settings: Dictionary = {
 	"volume": 1.0,
 	"mute_unfocused": false,
 	"crosshair": true,
+	"xh_style": 0,
+	"xh_color": 0,
+	"xh_length": 6.0,
+	"xh_thick": 2.0,
+	"xh_gap": 3.0,
+	"xh_opacity": 1.0,
+	"xh_outline": true,
 	"show_bar": true,
 	"show_state": true,
 	"vignette": 1.0,
@@ -110,24 +169,14 @@ var settings: Dictionary = {
 	"brightness": 1.0,
 }
 
-var inv                 # inventory.gd instance
-var pause               # pause_settings.gd instance
+var inv                 # inventory.gd
+var pause               # pause_settings.gd
+var health_hud          # health_hud.gd
+var hotbar              # hotbar.gd
+var crosshair           # the in-game crosshair (crosshair.gd)
+var crosshair_views: Array = []   # every crosshair drawn from settings (game + preview)
 var ready_ui: bool = false
 var pad_mode: bool = false
-
-# vitals: the values come from set_vitals(); the bars animate toward them
-var health: float = 100.0
-var shield: float = 62.0
-var max_health: float = 100.0
-var max_shield: float = 100.0
-var shown_hp: float = 100.0
-var shown_sh: float = 62.0
-var vit_time: float = 0.0
-var vit_box: VBoxContainer
-var hp_bar: ProgressBar
-var hp_val: Label
-var sh_bar: ProgressBar
-var sh_val: Label
 
 var stamina_target: float = 100.0
 var bar_alpha: float = 0.0
@@ -140,8 +189,6 @@ var nav_first: bool = true
 var blur_tween: Tween
 var toast_tween: Tween
 
-var crosshair_h: ColorRect
-var crosshair_v: ColorRect
 var stamina_bar: ProgressBar
 var fill_style: StyleBoxFlat
 var state_label: Label
@@ -170,37 +217,33 @@ func setup(p) -> void:
 
 	_load_settings()
 	_build_crosshair()
-	_build_hud()            # includes vitals and blur, so the blur sits above the HUD
+	_build_hud()
 
-	var inv_script = load(INVENTORY_SCRIPT)
-	inv = inv_script.new()
+	health_hud = load(HEALTH_SCRIPT).new()
+	health_hud.setup(self)
+
+	hotbar = load(HOTBAR_SCRIPT).new()
+	hotbar.setup(self)
+
+	# the inventory binds the hotbar cells, so it is built after the hotbar
+	inv = load(INVENTORY_SCRIPT).new()
 	inv.setup(self)
+	hotbar.bind_inventory(inv)
 
-	var pause_script = load(PAUSE_SCRIPT)
-	pause = pause_script.new()
+	pause = load(PAUSE_SCRIPT).new()
 	pause.setup(self)
 
-	set_vitals(health, shield)
 	_find_world_nodes()
 	_apply_graphics()
 	_apply_hud_flags()
-	_build_version()        # last, so it draws above everything
+	_build_version()          # last, so it draws above everything
 	ready_ui = true
 	_layout()
 
 # ---------- VITALS (call from the damage / regen system) ----------
-# Health and shield are shown bottom-left. Bars animate; the numbers update at once.
 func set_vitals(hp: float, sh: float) -> void:
-	var old_hp: float = health
-	var old_sh: float = shield
-	health = clampf(hp, 0.0, max_health)
-	shield = clampf(sh, 0.0, max_shield)
-	if hp_bar == null:
-		return
-	if health < old_hp:
-		_flash_bar(hp_bar)
-	if shield < old_sh:
-		_flash_bar(sh_bar)
+	if health_hud != null:
+		health_hud.set_vitals(hp, sh)
 
 # ---------- INPUT ----------
 func _input(event: InputEvent) -> void:
@@ -212,7 +255,7 @@ func _input(event: InputEvent) -> void:
 		pad_mode = false
 	elif event is InputEventMouseMotion:
 		pad_mode = false
-		if pause != null and pause.open:
+		if pause.open:
 			pause.on_mouse_moved()
 
 	if event.is_action_pressed("pause_menu"):
@@ -243,11 +286,15 @@ func _input(event: InputEvent) -> void:
 		if pause.handle_input(event):
 			_consume()
 			return
-	elif event.is_action_pressed("interact"):
-		var near = _nearest_pickup()
-		if near != null:
-			_try_pickup(near)
+	else:
+		if hotbar.handle_input(event):
 			_consume()
+			return
+		if event.is_action_pressed("interact"):
+			var near = _nearest_pickup()
+			if near != null:
+				_try_pickup(near)
+				_consume()
 
 func _consume() -> void:
 	get_viewport().set_input_as_handled()
@@ -269,7 +316,14 @@ func menus_changed() -> void:
 	var on: bool = inv.open or pause.open
 	player.set_menus_open(on)
 	set_blur(on)
-	_update_fps_visibility()
+	var mode: int = HB_GAME
+	if pause.open:
+		mode = HB_PAUSE
+	elif inv.open:
+		mode = HB_INVENTORY
+	hotbar.set_mode(mode)
+	health_hud.set_compact(inv.open)
+	_apply_hud_flags()
 
 # ---------- NAVIGATION REPEAT (shared by inventory and pause) ----------
 func _poll_axes(delta: float) -> Vector2i:
@@ -300,14 +354,15 @@ func _process(delta: float) -> void:
 	if player == null or not ready_ui:
 		return
 
-	_update_vitals(delta)
+	health_hud.update(delta)
+	hotbar.update(delta)
+	_place_stamina()
 
 	var want_bar: float = 1.0 if (player.is_sprinting and bool(settings["show_bar"])) else 0.0
 	bar_alpha = lerpf(bar_alpha, want_bar, 8.0 * delta)
 	stamina_bar.modulate.a = bar_alpha
 	stamina_bar.value = lerpf(stamina_bar.value, stamina_target, 14.0 * delta)
 
-	# silver while draining, soft grey once it is almost full
 	var fullness: float = clampf(stamina_bar.value / maxf(stamina_bar.max_value, 1.0), 0.0, 1.0)
 	fill_style.bg_color = BAR_FILL.lerp(BAR_FULL, smoothstep(0.92, 1.0, fullness))
 
@@ -349,31 +404,43 @@ func _layout() -> void:
 	if not ready_ui:
 		return
 	var vp: Vector2 = main_viewport.get_visible_rect().size
-	var c: Vector2 = vp / 2.0
-	crosshair_h.position = Vector2(c.x - 8.0, c.y - 1.0)
-	crosshair_v.position = Vector2(c.x - 1.0, c.y - 8.0)
-	stamina_bar.position = Vector2(vp.x / 2.0 - 120.0, vp.y - 60.0)
-	vit_box.position = Vector2(28.0, vp.y - 160.0)
 	state_label.position = Vector2(28.0, vp.y - 48.0)
 	fps_label.position = Vector2(vp.x - 120.0, 14.0)
-	prompt_label.position = Vector2(c.x - 210.0, c.y + 70.0)
+	prompt_label.position = Vector2(vp.x / 2.0 - 210.0, vp.y / 2.0 + 70.0)
 	version_label.position = Vector2(vp.x - 150.0, vp.y - 28.0)
+	health_hud.layout(vp)
+	hotbar.layout(vp)
+	_place_stamina()
 	inv.place(vp, true)
 	pause.layout(vp)
+	
+	# the sprint bar sits just above the hotbar and follows it when it slides
+func _place_stamina() -> void:
+	if hotbar == null or hotbar.bar == null:
+		return
+	var cx: float = hotbar.bar.position.x + hotbar.bar_size.x * 0.5
+	stamina_bar.position = Vector2(cx - stamina_bar.size.x * 0.5, hotbar.bar.position.y - 14.0)
 
 # ---------- HUD ----------
 func _build_crosshair() -> void:
-	crosshair_h = ColorRect.new()
-	crosshair_h.size = Vector2(16, 2)
-	crosshair_h.color = Color.WHITE
-	crosshair_h.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(crosshair_h)
+	crosshair = new_crosshair()
+	crosshair.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(crosshair)
 
-	crosshair_v = ColorRect.new()
-	crosshair_v.size = Vector2(2, 16)
-	crosshair_v.color = Color.WHITE
-	crosshair_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(crosshair_v)
+# a crosshair that follows the shared settings. Used in-game and in the pause preview.
+func new_crosshair() -> Control:
+	var c = load(CROSSHAIR_SCRIPT).new()
+	c.setup(settings)
+	crosshair_views.append(c)
+	return c
+
+func _redraw_crosshairs() -> void:
+	var alive: Array = []
+	for c in crosshair_views:
+		if is_instance_valid(c):
+			c.redraw()
+			alive.append(c)
+	crosshair_views = alive
 
 func _build_hud() -> void:
 	vig_mat = ShaderMaterial.new()
@@ -388,9 +455,6 @@ func _build_hud() -> void:
 	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(vignette)
 
-	_build_vitals()
-
-	# blur sits above the world and HUD, below the menus
 	blur_mat = ShaderMaterial.new()
 	var bsh := Shader.new()
 	bsh.code = BLUR_SHADER
@@ -457,85 +521,13 @@ func _build_hud() -> void:
 	tv.add_child(toast_title)
 	tv.add_child(toast_hint)
 
-# shield above, health below, bottom-left
-func _build_vitals() -> void:
-	vit_box = VBoxContainer.new()
-	vit_box.add_theme_constant_override("separation", 10)
-	vit_box.custom_minimum_size = Vector2(VIT_WIDTH, 0)
-	vit_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(vit_box)
-
-	var sh_parts: Dictionary = _vital_block("SHIELD", SHIELD_COL, 5, 13)
-	vit_box.add_child(sh_parts["box"])
-	sh_bar = sh_parts["bar"]
-	sh_val = sh_parts["val"]
-
-	var hp_parts: Dictionary = _vital_block("HEALTH", HEALTH_COL, 9, 18)
-	vit_box.add_child(hp_parts["box"])
-	hp_bar = hp_parts["bar"]
-	hp_val = hp_parts["val"]
-
-	shown_hp = health
-	shown_sh = shield
-
-# one vital: title and value on a row, bar below. returns {"box", "bar", "val"}
-func _vital_block(title: String, col: Color, bar_h: int, value_size: int) -> Dictionary:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	var head := HBoxContainer.new()
-	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var t := label(title, 10, MUTED)
-	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(t)
-	var v := label("", value_size, TEXT)
-	head.add_child(v)
-	box.add_child(head)
-
-	var bar := ProgressBar.new()
-	bar.show_percentage = false
-	bar.min_value = 0.0
-	bar.max_value = 100.0
-	bar.custom_minimum_size = Vector2(VIT_WIDTH, bar_h)
-	bar.add_theme_stylebox_override("background", flat(Color(0, 0, 0, 0.45), LINE, 1))
-	bar.add_theme_stylebox_override("fill", flat(col))
-	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(bar)
-	return {"box": box, "bar": bar, "val": v}
-
-# short light-up on a bar when it takes damage
-func _flash_bar(bar: ProgressBar) -> void:
-	bar.modulate = Color(1.6, 1.6, 1.6)
-	var tw: Tween = create_tween()
-	tw.tween_property(bar, "modulate", Color.WHITE, 0.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-
-# runs every frame: bars ease toward the real values, numbers jump to them
-func _update_vitals(delta: float) -> void:
-	if hp_bar == null:
-		return
-	vit_time += delta
-	var k: float = 1.0 - exp(-9.0 * delta)
-	shown_hp = lerpf(shown_hp, health, k)
-	shown_sh = lerpf(shown_sh, shield, k)
-	hp_bar.value = shown_hp / maxf(max_health, 1.0) * 100.0
-	sh_bar.value = shown_sh / maxf(max_shield, 1.0) * 100.0
-	hp_val.text = str(roundi(health))
-	sh_val.text = str(roundi(shield))
-	# low health: the number breathes slowly
-	if health <= LOW_HEALTH:
-		hp_val.modulate.a = 0.55 + 0.45 * absf(sin(vit_time * 5.0))
-	else:
-		hp_val.modulate.a = 1.0
-
 func _build_version() -> void:
 	version_label = label(version_text, 11, Color(0.85, 0.87, 0.9, 0.45))
 	version_label.size = Vector2(136, 20)
 	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	add_child(version_label)
 
-# FPS is hidden while a menu is open when hide_fps_menus is on.
-# Checked every frame, so it also follows the setting right away.
+# FPS hides while a menu is open when hide_fps_menus is on
 func _update_fps_visibility() -> void:
 	if fps_label == null or inv == null or pause == null:
 		return
@@ -576,12 +568,14 @@ func rumble(weak: float, strong: float, secs: float) -> void:
 	for pad in Input.get_connected_joypads():
 		Input.start_joy_vibration(pad, weak, strong, secs)
 
-# returns the 3D model entry set in the Inspector (item_models) for an item name, or null
-func get_item_model(item_name: String) -> ItemModelData:
-	for m in item_models:
-		if m != null and m.item_name == item_name:
-			return m
-	return null
+# model for an item, from the groups in the Inspector. Empty dictionary if none is set.
+# keys: "model" (PackedScene), "scale" (float), "offset" (Vector3)
+func get_item_model(item_name: String) -> Dictionary:
+	var key: String = item_name.to_lower()
+	var scene = get(key + "_model")
+	if scene == null:
+		return {}
+	return {"model": scene, "scale": float(get(key + "_scale")), "offset": get(key + "_offset")}
 
 # ---------- PICKUPS Y PROMPT ----------
 func _nearest_pickup():
@@ -666,12 +660,12 @@ func _apply_graphics() -> void:
 		main_viewport.msaa_3d = modes[int(settings["msaa"])]
 		main_viewport.scaling_3d_scale = float(settings["render_scale"])
 
+# runs before the HUD exists too, so it must check each node
 func _apply_hud_flags() -> void:
-	if crosshair_h == null:
+	if crosshair == null or inv == null or pause == null or state_label == null:
 		return
-	var on: bool = bool(settings["crosshair"])
-	crosshair_h.visible = on
-	crosshair_v.visible = on
+	var menu_on: bool = inv.open or pause.open
+	crosshair.visible = bool(settings["crosshair"]) and not menu_on
 	state_label.visible = bool(settings["show_state"])
 	_update_fps_visibility()
 
@@ -689,8 +683,10 @@ func _apply(key: String) -> void:
 			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if bool(settings["vsync"]) else DisplayServer.VSYNC_DISABLED)
 		"fps":
 			Engine.max_fps = int(settings["fps"])
-		"show_fps", "hide_fps_menus", "crosshair", "show_state":
+		"show_fps", "hide_fps_menus", "show_state", "crosshair":
 			_apply_hud_flags()
+		"xh_style", "xh_color", "xh_length", "xh_thick", "xh_gap", "xh_opacity", "xh_outline":
+			_redraw_crosshairs()
 		"sens":
 			if player:
 				player.mouse_sensitivity = float(settings["sens"]) * 0.0018
@@ -720,7 +716,7 @@ func _apply(key: String) -> void:
 		"quality", "shadows", "msaa", "render_scale", "ssao", "glow", "brightness":
 			_apply_graphics()
 
-# ---------- SHARED STYLE HELPERS (used by inventory.gd and pause_settings.gd through UI.*) ----------
+# ---------- SHARED STYLE HELPERS (used by inventory.gd, hotbar.gd, pause_settings.gd, health_hud.gd) ----------
 static func flat(bg: Color, border: Color = Color(0, 0, 0, 0), bw: int = 0, pad_x: int = 0) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
