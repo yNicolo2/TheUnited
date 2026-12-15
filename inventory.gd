@@ -1,7 +1,7 @@
 extends RefCounted
 # Backpack inventory: four item categories plus a CRAFT tab (Tab / Back).
 # Slides in from the right. Built by ui.gd, which passes itself in as "ui".
-# Dropped items use the model set on the Main node (pickup_model, see main.gd).
+# Dropped items use the 3D model set for that item in the Inspector (UI node, item_models).
 
 const UI := preload("res://Scripts/ui.gd")
 const ItemIcons := preload("res://Scripts/item_icons.gd")
@@ -656,26 +656,21 @@ func _spawn_drop(it: Dictionary) -> void:
 	fwd.y = 0.0
 	fwd = fwd.normalized()
 	pk.setup(it.duplicate(), player.global_position + fwd * 0.9 + Vector3.UP * 0.9, fwd * 1.4 + Vector3.UP * 1.2)
-	_swap_pickup_model(pk)
+	_swap_pickup_model(pk, str(it["name"]))
 
-# replaces the default cube with the model set on the Main node (pickup_model)
-func _swap_pickup_model(pk: Node) -> void:
-	var root: Node = ui.get_parent()
-	var scene = root.get("pickup_model")
-	if not (scene is PackedScene):
+# replaces the default cube with the model set for this item in the Inspector (UI node, item_models)
+func _swap_pickup_model(pk: Node, item_name: String) -> void:
+	var data: ItemModelData = ui.get_item_model(item_name)
+	if data == null or data.model == null:
 		return
 	for c in pk.get_children():
 		if c is MeshInstance3D:
 			c.queue_free()
-	var model: Node3D = (scene as PackedScene).instantiate() as Node3D
+	var model: Node3D = data.model.instantiate() as Node3D
 	if model == null:
 		return
-	var sc = root.get("pickup_model_scale")
-	if sc is float:
-		model.scale = Vector3.ONE * float(sc)
-	var off = root.get("pickup_model_offset")
-	if off is Vector3:
-		model.position = off
+	model.scale = Vector3.ONE * data.model_scale
+	model.position = data.offset
 	pk.add_child(model)
 
 # pad A: grab, place or swap; on the CRAFT tab, craft the selected recipe
