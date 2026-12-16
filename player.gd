@@ -18,7 +18,7 @@ signal state_changed(state_name: String)
 @export var pad_sens: float = 1.0
 @export var pad_deadzone: float = 0.2
 
-# ---------- CÁMARA (movimiento del otro proyecto) ----------
+# ---------- CÁMARA ----------
 @export var base_fov: float = 74.0
 @export var sprint_fov_boost: float = 4.5
 @export var head_bob: float = 1.0          # multiplies all footstep motion
@@ -40,10 +40,10 @@ signal state_changed(state_name: String)
 
 @export_group("Respiración y cansancio")
 @export var breath_freq: float = 1.85
-@export var breath_vertical: float = 0.0075
-@export var breath_side: float = 0.003
-@export var breath_pitch: float = 0.0045
-@export var breath_roll: float = 0.0035
+@export var breath_vertical: float = 0.014
+@export var breath_side: float = 0.005
+@export var breath_pitch: float = 0.009
+@export var breath_roll: float = 0.006
 @export var exertion_recovery_rate: float = 0.22
 @export var exhausted_breath_freq_mult: float = 1.55
 @export var exhausted_breath_amp_mult: float = 3.4
@@ -56,9 +56,9 @@ signal state_changed(state_name: String)
 @export var spring_damping: float = 11.5
 
 @export_group("Inclinación Q/E")
-@export var lean_angle: float = 0.24
-@export var lean_side_offset: float = 0.16
-@export var lean_drop_offset: float = 0.045
+@export var lean_angle: float = 0.12
+@export var lean_side_offset: float = 0.08
+@export var lean_drop_offset: float = 0.0225
 @export var lean_speed: float = 9.5
 @export var lean_overshoot: float = 0.12
 @export var lean_wall_margin: float = 0.18
@@ -66,8 +66,14 @@ signal state_changed(state_name: String)
 @export var lean_wall_bump_strength: float = 1.85
 
 @export_group("Deslizamiento")
-@export var slide_roll: float = 0.065
-@export var slide_pitch: float = -0.02
+@export var slide_roll: float = 0.10
+@export var slide_pitch: float = -0.035
+@export var slide_fov_boost: float = 6.0
+
+@export_group("Filtro PS2")
+@export var ps2_grid_w: float = 384.0      # cells across the screen (lower = chunkier pixels)
+@export var ps2_levels: float = 24.0       # colour steps per channel
+@export var ps2_dither: float = 0.035      # strength of the ordered dither
 
 const STAND_HEIGHT: float = 1.8
 const CROUCH_HEIGHT: float = 1.0
@@ -79,9 +85,37 @@ const PAD_CURVE: float = 1.25
 const JUMP_BUFFER_TIME: float = 0.12
 const COYOTE_TIME: float = 0.1
 
+# PS2-style pass: the 3D world is pixelated and colour-stepped on a CanvasLayer at layer -1,
+# so the UI (layer 5) and its menus stay sharp on top of it.
+const PS2_SHADER: String = """
+shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_nearest;
+uniform vec2 grid = vec2(384.0, 216.0);
+uniform float levels = 24.0;
+uniform float dither_amt = 0.035;
+
+const float BAYER[16] = float[16](
+	0.0, 8.0, 2.0, 10.0,
+	12.0, 4.0, 14.0, 6.0,
+	3.0, 11.0, 1.0, 9.0,
+	15.0, 7.0, 13.0, 5.0);
+
+void fragment() {
+	vec2 cell_id = floor(SCREEN_UV * grid);
+	vec3 col = texture(screen_tex, (cell_id + 0.5) / grid).rgb;
+	int bx = int(mod(cell_id.x, 4.0));
+	int by = int(mod(cell_id.y, 4.0));
+	float t = (BAYER[by * 4 + bx] + 0.5) / 16.0 - 0.5;
+	col += t * dither_amt;
+	col = floor(clamp(col, 0.0, 1.0) * levels + 0.5) / levels;
+	COLOR = vec4(col, 1.0);
+}
+"""
+
 var head: Node3D
 var camera: Camera3D
 var collision: CollisionShape3D
+var ps2_mat: ShaderMaterial
 
 var stamina: float = 100.0
 var fatigue: float = 0.0
@@ -138,10 +172,43 @@ func _ready() -> void:
 
 	stamina = max_stamina
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_setup_ps2_filter()
 
 func set_menus_open(value: bool) -> void:
 	menus_open = value
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if value else Input.MOUSE_MODE_CAPTURED
+
+# ---------- FILTRO PS2 ----------
+func _setup_ps2_filter() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = -1
+	layer.name = "PS2Filter"
+	add_child(layer)
+
+	var sh := Shader.new()
+	sh.code = PS2_SHADER
+	ps2_mat = ShaderMaterial.new()
+	ps2_mat.shader = sh
+	ps2_mat.set_shader_parameter("levels", ps2_levels)
+	ps2_mat.set_shader_parameter("dither_amt", ps2_dither)
+
+	var rect := ColorRect.new()
+	rect.color = Color.WHITE
+	rect.material = ps2_mat
+	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(rect)
+
+	get_viewport().size_changed.connect(_fit_ps2)
+	_fit_ps2()
+
+# keeps the pixels square: the grid height follows the window's aspect ratio
+func _fit_ps2() -> void:
+	if ps2_mat == null:
+		return
+	var s: Vector2 = get_viewport().get_visible_rect().size
+	var h: float = ps2_grid_w * s.y / maxf(s.x, 1.0)
+	ps2_mat.set_shader_parameter("grid", Vector2(ps2_grid_w, h))
 
 # ---------- MIRADA ----------
 func _unhandled_input(event: InputEvent) -> void:
@@ -448,9 +515,9 @@ func _update_camera(delta: float) -> void:
 	var rot_z: float = lerpf(camera.rotation.z, target_roll, 1.0 - exp(-8.0 * delta))
 	camera.rotation = Vector3(rot_x, rot_y, rot_z)
 
-	# FOV: sube al correr, respira con el cansancio
+	# FOV: sube al correr, se abre al deslizar, respira con el cansancio
 	var fatigue_fov_pulse: float = -1.6 * fatigue * breath_pulse
-	var target_fov: float = base_fov + (sprint_fov_boost if is_sprinting else 0.0) + fatigue_fov_pulse
+	var target_fov: float = base_fov + (sprint_fov_boost if is_sprinting else 0.0) + fatigue_fov_pulse + slide_fov_boost * slide_blend
 	camera.fov = lerpf(camera.fov, target_fov, 1.0 - exp(-10.0 * delta))
 
 	sway = sway.lerp(Vector2.ZERO, 1.0 - exp(-sway_return * delta))
