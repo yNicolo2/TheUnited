@@ -1,15 +1,20 @@
 extends CanvasLayer
 # Core UI for the player: stamina, state, prompt, toast, FPS, blur, crosshair,
-# settings storage and the shared style helpers.
+# grab / pick up of floor items, settings storage and the shared style helpers.
 # Subsystems are built from here and receive this node as "ui":
 #   health_hud.gd      health and shield (bottom-left)            -> ui.health_hud
 #   hotbar.gd          six hotbar slots (bottom-centre), keys 1-6 -> ui.hotbar
-#   inventory.gd       backpack, hotbar row, crafting, drop       -> ui.inv
+#   inventory.gd       backpack, crafting, drop                   -> ui.inv
 #   pause_settings.gd  pause menu, settings, graphics             -> ui.pause
 #   crosshair.gd       crosshair drawn in code                    -> ui.crosshair
 
 const SETTINGS_FILE: String = "user://settings.cfg"
-const GRAB_RANGE: float = 2.4
+const GRAB_RANGE: float = 2.4          # F picks up the nearest item within this range
+const GRAB_AIM_RANGE: float = 3.0      # how far the crosshair reaches a floor item to carry it
+const GRAB_DIST_MIN: float = 0.7       # closest a carried item can be held
+const GRAB_DIST_MAX: float = 2.6       # farthest a carried item can be held
+const GRAB_STEP: float = 0.12          # distance change per wheel notch or D-pad press
+const STOW_RANGE: float = 1.0          # releasing this close to your eyes puts it in the backpack
 const BLUR_STRENGTH: float = 2.6
 const TOAST_X: float = 28.0
 const TOAST_HIDE_X: float = -420.0
@@ -186,6 +191,12 @@ var prompt_alpha: float = 0.0
 var nav_hold: float = 0.0
 var nav_first: bool = true
 
+# grab state: a floor item carried in front of the camera
+var grab_target = null        # RigidBody3D in group "pickups" being carried
+var grab_dist: float = 1.3    # how far in front of the camera it is held
+var grab_prev: bool = false   # was the grab button held last frame
+var aim_pickup = null         # floor item under the crosshair, within reach
+
 var blur_tween: Tween
 var toast_tween: Tween
 
@@ -287,14 +298,27 @@ func _input(event: InputEvent) -> void:
 			_consume()
 			return
 	else:
+		# carrying a floor item: the wheel moves it instead of switching hotbar slots
+		if grab_target != null and event is InputEventMouseButton and event.is_pressed():
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				grab_dist += GRAB_STEP
+				_consume()
+				return
+			if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				grab_dist -= GRAB_STEP
+				_consume()
+				return
 		if hotbar.handle_input(event):
 			_consume()
 			return
-		if event.is_action_pressed("interact"):
-			var near = _nearest_pickup()
+		# F / X: pick up the item in the crosshair (or the nearest one) straight into the inventory
+		if event.is_action_pressed("interact") and grab_target == null:
+			var near = aim_pickup if aim_pickup != null else _nearest_pickup()
 			if near != null:
 				_try_pickup(near)
 				_consume()
+				return
 
 func _consume() -> void:
 	get_viewport().set_input_as_handled()
@@ -381,6 +405,7 @@ func _process(delta: float) -> void:
 	elif inv.open:
 		inv.refresh_hints()
 
+	_grab_frame(delta)
 	_update_fps_visibility()
 	_update_prompt(delta)
 
@@ -413,171 +438,19 @@ func _layout() -> void:
 	_place_stamina()
 	inv.place(vp, true)
 	pause.layout(vp)
-	
-	# the sprint bar sits just above the hotbar and follows it when it slides
+
+# the sprint bar sits just above the hotbar and follows it when it slides
 func _place_stamina() -> void:
 	if hotbar == null or hotbar.bar == null:
 		return
 	var cx: float = hotbar.bar.position.x + hotbar.bar_size.x * 0.5
 	stamina_bar.position = Vector2(cx - stamina_bar.size.x * 0.5, hotbar.bar.position.y - 14.0)
 
-# ---------- HUD ----------
-func _build_crosshair() -> void:
-	crosshair = new_crosshair()
-	crosshair.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(crosshair)
+# ---------- GRAB AND PICKUP ----------
+# F / X: picks up the item in the crosshair (or the nearest one) into the backpack at once.
+# Hold click (or R3 on a pad) on an item on the floor: carry it in front of you.
+# Release: it drops. Release close to your eyes: it goes back into the backpack.
 
-# a crosshair that follows the shared settings. Used in-game and in the pause preview.
-func new_crosshair() -> Control:
-	var c = load(CROSSHAIR_SCRIPT).new()
-	c.setup(settings)
-	crosshair_views.append(c)
-	return c
-
-func _redraw_crosshairs() -> void:
-	var alive: Array = []
-	for c in crosshair_views:
-		if is_instance_valid(c):
-			c.redraw()
-			alive.append(c)
-	crosshair_views = alive
-
-func _build_hud() -> void:
-	vig_mat = ShaderMaterial.new()
-	var sh := Shader.new()
-	sh.code = VIG_SHADER
-	vig_mat.shader = sh
-
-	vignette = ColorRect.new()
-	vignette.color = Color.WHITE
-	vignette.material = vig_mat
-	vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(vignette)
-
-	blur_mat = ShaderMaterial.new()
-	var bsh := Shader.new()
-	bsh.code = BLUR_SHADER
-	blur_mat.shader = bsh
-	blur_mat.set_shader_parameter("amount", 0.0)
-	blur_rect = ColorRect.new()
-	blur_rect.color = Color.WHITE
-	blur_rect.material = blur_mat
-	blur_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	blur_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	blur_rect.visible = false
-	add_child(blur_rect)
-
-	fill_style = flat(BAR_FILL)
-	stamina_bar = ProgressBar.new()
-	stamina_bar.show_percentage = false
-	stamina_bar.min_value = 0.0
-	stamina_bar.max_value = 100.0
-	stamina_bar.value = 100.0
-	stamina_bar.size = Vector2(240, 4)
-	stamina_bar.add_theme_stylebox_override("fill", fill_style)
-	stamina_bar.add_theme_stylebox_override("background", flat(Color(0, 0, 0, 0.5)))
-	stamina_bar.modulate.a = 0.0
-	stamina_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(stamina_bar)
-
-	state_label = label("IDLE", 12, Color(0.85, 0.87, 0.9, 0.7))
-	add_child(state_label)
-
-	fps_label = label("0 FPS", 14, TEXT)
-	fps_label.visible = false
-	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	fps_label.custom_minimum_size = Vector2(100, 0)
-	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	fps_label.add_theme_constant_override("outline_size", 5)
-	add_child(fps_label)
-
-	prompt_label = label("", 17, TEXT)
-	prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	prompt_label.size = Vector2(420, 30)
-	prompt_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	prompt_label.add_theme_constant_override("outline_size", 6)
-	prompt_label.visible = false
-	add_child(prompt_label)
-
-	toast_panel = PanelContainer.new()
-	var ts := panel_box(PANEL_SOFT, Color(0, 0, 0, 0), 0, 0)
-	ts.content_margin_left = 16
-	ts.content_margin_right = 16
-	ts.content_margin_top = 10
-	ts.content_margin_bottom = 10
-	ts.border_width_left = 2
-	ts.border_color = ACCENT
-	toast_panel.add_theme_stylebox_override("panel", ts)
-	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	toast_panel.position = Vector2(TOAST_HIDE_X, TOAST_Y)
-	add_child(toast_panel)
-
-	var tv := VBoxContainer.new()
-	tv.add_theme_constant_override("separation", 2)
-	toast_panel.add_child(tv)
-	toast_title = label("", 20, TEXT)
-	toast_hint = label("", 12, MUTED)
-	tv.add_child(toast_title)
-	tv.add_child(toast_hint)
-
-func _build_version() -> void:
-	version_label = label(version_text, 11, Color(0.85, 0.87, 0.9, 0.45))
-	version_label.size = Vector2(136, 20)
-	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	add_child(version_label)
-
-# FPS hides while a menu is open when hide_fps_menus is on
-func _update_fps_visibility() -> void:
-	if fps_label == null or inv == null or pause == null:
-		return
-	var menu_on: bool = inv.open or pause.open
-	fps_label.visible = bool(settings["show_fps"]) and not (bool(settings["hide_fps_menus"]) and menu_on)
-
-func set_blur(on: bool) -> void:
-	if blur_tween:
-		blur_tween.kill()
-	if on and not bool(settings["menu_blur"]):
-		blur_rect.visible = false
-		return
-	if on:
-		blur_rect.visible = true
-	var from: float = float(blur_mat.get_shader_parameter("amount"))
-	var target: float = BLUR_STRENGTH if on else 0.0
-	blur_tween = create_tween()
-	blur_tween.tween_method(_set_blur_amount, from, target, 0.35)
-	if not on:
-		blur_tween.tween_callback(func() -> void: blur_rect.visible = false)
-
-func _set_blur_amount(v: float) -> void:
-	blur_mat.set_shader_parameter("amount", v)
-
-func toast(title: String, hint: String) -> void:
-	toast_title.text = title
-	toast_hint.text = hint
-	if toast_tween:
-		toast_tween.kill()
-	toast_tween = create_tween()
-	toast_tween.tween_property(toast_panel, "position:x", TOAST_X, 0.45).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
-	toast_tween.tween_interval(2.8)
-	toast_tween.tween_property(toast_panel, "position:x", TOAST_HIDE_X, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-
-func rumble(weak: float, strong: float, secs: float) -> void:
-	if not bool(settings["rumble"]):
-		return
-	for pad in Input.get_connected_joypads():
-		Input.start_joy_vibration(pad, weak, strong, secs)
-
-# model for an item, from the groups in the Inspector. Empty dictionary if none is set.
-# keys: "model" (PackedScene), "scale" (float), "offset" (Vector3)
-func get_item_model(item_name: String) -> Dictionary:
-	var key: String = item_name.to_lower()
-	var scene = get(key + "_model")
-	if scene == null:
-		return {}
-	return {"model": scene, "scale": float(get(key + "_scale")), "offset": get(key + "_offset")}
-
-# ---------- PICKUPS Y PROMPT ----------
 func _nearest_pickup():
 	if player == null:
 		return null
@@ -593,17 +466,6 @@ func _nearest_pickup():
 			best = pk
 	return best
 
-func _update_prompt(delta: float) -> void:
-	var near = null
-	if not (inv.open or pause.open):
-		near = _nearest_pickup()
-	if near != null:
-		var key: String = "X" if pad_mode else "F"
-		prompt_label.text = "%s - Grab (%s)" % [key, str(near.item["name"])]
-	prompt_alpha = lerpf(prompt_alpha, 1.0 if near != null else 0.0, 12.0 * delta)
-	prompt_label.modulate.a = prompt_alpha
-	prompt_label.visible = prompt_alpha > 0.01
-
 func _try_pickup(pk) -> void:
 	var slot: int = inv.add_item(pk.item)
 	if slot == -1:
@@ -613,6 +475,114 @@ func _try_pickup(pk) -> void:
 	pk.collect()
 	toast("Picked up (%s)" % str(pk.item["name"]), "Press TAB to open inventory")
 	rumble(0.2, 0.35, 0.12)
+
+# called every frame from _process
+func _grab_frame(delta: float) -> void:
+	var menu_on: bool = inv.open or pause.open
+	var hold_now: bool = not menu_on and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_action_pressed("grab"))
+	var pressed_now: bool = hold_now and not grab_prev
+	var released_now: bool = grab_prev and not hold_now
+	grab_prev = hold_now
+
+	if menu_on:
+		if grab_target != null:
+			_grab_release()
+		aim_pickup = null
+		return
+
+	if grab_target != null and (not is_instance_valid(grab_target) or grab_target.collected):
+		grab_target = null
+
+	if grab_target == null:
+		aim_pickup = _aim_pickup()
+		if pressed_now and aim_pickup != null:
+			_grab_start(aim_pickup)
+		return
+
+	aim_pickup = null
+	if released_now:
+		_grab_release()
+		return
+
+	# D-pad up and down also change the distance
+	if Input.is_action_just_pressed("ui_up"):
+		grab_dist += GRAB_STEP
+	if Input.is_action_just_pressed("ui_down"):
+		grab_dist -= GRAB_STEP
+	grab_dist = clampf(grab_dist, GRAB_DIST_MIN, GRAB_DIST_MAX)
+
+	# the item follows the crosshair at grab_dist, and stops in front of walls
+	var cam: Camera3D = player.camera
+	var origin: Vector3 = cam.global_position
+	var goal: Vector3 = _clamp_to_wall(origin, origin - cam.global_transform.basis.z * grab_dist, grab_target)
+	grab_target.global_position = grab_target.global_position.lerp(goal, 1.0 - exp(-18.0 * delta))
+
+func _grab_start(pk) -> void:
+	grab_target = pk
+	pk.freeze = true
+	pk.linear_velocity = Vector3.ZERO
+	pk.angular_velocity = Vector3.ZERO
+	var d: float = pk.global_position.distance_to(player.camera.global_position)
+	grab_dist = clampf(d, GRAB_DIST_MIN, GRAB_DIST_MAX)
+
+# let go: close to your eyes = back into the backpack (if there is room); otherwise it falls
+func _grab_release() -> void:
+	var pk = grab_target
+	grab_target = null
+	if pk == null or not is_instance_valid(pk):
+		return
+	var eyes: Vector3 = player.camera.global_position
+	if pk.global_position.distance_to(eyes) < STOW_RANGE and inv.has_room():
+		inv.add_item(pk.item)
+		pk.collect()
+		toast("Picked up (%s)" % str(pk.item["name"]), "Press TAB to open inventory")
+		rumble(0.2, 0.35, 0.12)
+		return
+	pk.freeze = false
+
+# raycast from the camera centre: returns the floor item in reach, or null
+func _aim_pickup():
+	var cam: Camera3D = player.camera
+	var from: Vector3 = cam.global_position
+	var to: Vector3 = from - cam.global_transform.basis.z * GRAB_AIM_RANGE
+	var q := PhysicsRayQueryParameters3D.create(from, to, player.collision_mask, [player.get_rid()])
+	var hit: Dictionary = player.get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return null
+	var col = hit["collider"]
+	if col is RigidBody3D and col.is_in_group("pickups") and not col.collected:
+		return col
+	return null
+
+# stops the carried item before walls. The player and the item itself are ignored.
+func _clamp_to_wall(from: Vector3, goal: Vector3, body) -> Vector3:
+	var q := PhysicsRayQueryParameters3D.create(from, goal, player.collision_mask, [player.get_rid(), body.get_rid()])
+	var hit: Dictionary = player.get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return goal
+	var p: Vector3 = hit["position"]
+	return p - (goal - from).normalized() * 0.18
+
+func _update_prompt(delta: float) -> void:
+	var text: String = ""
+	if grab_target != null:
+		text = "Release R3 to drop   D-pad up / down to move" if pad_mode else "Release to drop   Scroll to move"
+	elif aim_pickup != null:
+		var nm: String = str(aim_pickup.item["name"])
+		var take: String = ("X - Pick up (%s)" if pad_mode else "F - Pick up (%s)") % nm
+		var carry: String = "   Hold R3 - Carry" if pad_mode else "   Hold click - Carry"
+		text = take + carry
+	elif not (inv.open or pause.open):
+		var near = _nearest_pickup()
+		if near != null:
+			var key: String = "X" if pad_mode else "F"
+			text = "%s - Pick up (%s)" % [key, str(near.item["name"])]
+	if text != "":
+		prompt_label.text = text
+	var want: float = 1.0 if text != "" else 0.0
+	prompt_alpha = lerpf(prompt_alpha, want, 12.0 * delta)
+	prompt_label.modulate.a = prompt_alpha
+	prompt_label.visible = prompt_alpha > 0.01
 
 # ---------- SETTINGS (storage and apply; the pages live in pause_settings.gd) ----------
 func set_option(key: String, value) -> void:
@@ -715,6 +685,162 @@ func _apply(key: String) -> void:
 			AudioServer.set_bus_volume_db(0, linear_to_db(maxf(float(settings["volume"]), 0.0001)))
 		"quality", "shadows", "msaa", "render_scale", "ssao", "glow", "brightness":
 			_apply_graphics()
+
+# ---------- HUD ----------
+func _build_crosshair() -> void:
+	crosshair = new_crosshair()
+	crosshair.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(crosshair)
+
+# a crosshair that follows the shared settings. Used in-game and in the pause preview.
+func new_crosshair() -> Control:
+	var c = load(CROSSHAIR_SCRIPT).new()
+	c.setup(settings)
+	crosshair_views.append(c)
+	return c
+
+func _redraw_crosshairs() -> void:
+	var alive: Array = []
+	for c in crosshair_views:
+		if is_instance_valid(c):
+			c.redraw()
+			alive.append(c)
+	crosshair_views = alive
+
+func _build_hud() -> void:
+	vig_mat = ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = VIG_SHADER
+	vig_mat.shader = sh
+
+	vignette = ColorRect.new()
+	vignette.color = Color.WHITE
+	vignette.material = vig_mat
+	vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(vignette)
+
+	blur_mat = ShaderMaterial.new()
+	var bsh := Shader.new()
+	bsh.code = BLUR_SHADER
+	blur_mat.shader = bsh
+	blur_mat.set_shader_parameter("amount", 0.0)
+	blur_rect = ColorRect.new()
+	blur_rect.color = Color.WHITE
+	blur_rect.material = blur_mat
+	blur_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	blur_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	blur_rect.visible = false
+	add_child(blur_rect)
+
+	fill_style = flat(BAR_FILL)
+	stamina_bar = ProgressBar.new()
+	stamina_bar.show_percentage = false
+	stamina_bar.min_value = 0.0
+	stamina_bar.max_value = 100.0
+	stamina_bar.value = 100.0
+	stamina_bar.size = Vector2(240, 4)
+	stamina_bar.add_theme_stylebox_override("fill", fill_style)
+	stamina_bar.add_theme_stylebox_override("background", flat(Color(0, 0, 0, 0.5)))
+	stamina_bar.modulate.a = 0.0
+	stamina_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(stamina_bar)
+
+	state_label = label("IDLE", 12, Color(0.85, 0.87, 0.9, 0.7))
+	add_child(state_label)
+
+	fps_label = label("0 FPS", 14, TEXT)
+	fps_label.visible = false
+	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fps_label.custom_minimum_size = Vector2(100, 0)
+	fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	fps_label.add_theme_constant_override("outline_size", 5)
+	add_child(fps_label)
+
+	prompt_label = label("", 17, TEXT)
+	prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	prompt_label.size = Vector2(480, 30)
+	prompt_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	prompt_label.add_theme_constant_override("outline_size", 6)
+	prompt_label.visible = false
+	add_child(prompt_label)
+
+	toast_panel = PanelContainer.new()
+	var ts := panel_box(PANEL_SOFT, Color(0, 0, 0, 0), 0, 0)
+	ts.content_margin_left = 16
+	ts.content_margin_right = 16
+	ts.content_margin_top = 10
+	ts.content_margin_bottom = 10
+	ts.border_width_left = 2
+	ts.border_color = ACCENT
+	toast_panel.add_theme_stylebox_override("panel", ts)
+	toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast_panel.position = Vector2(TOAST_HIDE_X, TOAST_Y)
+	add_child(toast_panel)
+
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 2)
+	toast_panel.add_child(tv)
+	toast_title = label("", 20, TEXT)
+	toast_hint = label("", 12, MUTED)
+	tv.add_child(toast_title)
+	tv.add_child(toast_hint)
+
+func _build_version() -> void:
+	version_label = label(version_text, 11, Color(0.85, 0.87, 0.9, 0.45))
+	version_label.size = Vector2(136, 20)
+	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	add_child(version_label)
+
+# FPS hides while a menu is open when hide_fps_menus is on
+func _update_fps_visibility() -> void:
+	if fps_label == null or inv == null or pause == null:
+		return
+	var menu_on: bool = inv.open or pause.open
+	fps_label.visible = bool(settings["show_fps"]) and not (bool(settings["hide_fps_menus"]) and menu_on)
+
+func set_blur(on: bool) -> void:
+	if blur_tween:
+		blur_tween.kill()
+	if on and not bool(settings["menu_blur"]):
+		blur_rect.visible = false
+		return
+	if on:
+		blur_rect.visible = true
+	var from: float = float(blur_mat.get_shader_parameter("amount"))
+	var target: float = BLUR_STRENGTH if on else 0.0
+	blur_tween = create_tween()
+	blur_tween.tween_method(_set_blur_amount, from, target, 0.35)
+	if not on:
+		blur_tween.tween_callback(func() -> void: blur_rect.visible = false)
+
+func _set_blur_amount(v: float) -> void:
+	blur_mat.set_shader_parameter("amount", v)
+
+func toast(title: String, hint: String) -> void:
+	toast_title.text = title
+	toast_hint.text = hint
+	if toast_tween:
+		toast_tween.kill()
+	toast_tween = create_tween()
+	toast_tween.tween_property(toast_panel, "position:x", TOAST_X, 0.45).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	toast_tween.tween_interval(2.8)
+	toast_tween.tween_property(toast_panel, "position:x", TOAST_HIDE_X, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+
+func rumble(weak: float, strong: float, secs: float) -> void:
+	if not bool(settings["rumble"]):
+		return
+	for pad in Input.get_connected_joypads():
+		Input.start_joy_vibration(pad, weak, strong, secs)
+
+# model for an item, from the groups in the Inspector. Empty dictionary if none is set.
+# keys: "model" (PackedScene), "scale" (float), "offset" (Vector3)
+func get_item_model(item_name: String) -> Dictionary:
+	var key: String = item_name.to_lower()
+	var scene = get(key + "_model")
+	if scene == null:
+		return {}
+	return {"model": scene, "scale": float(get(key + "_scale")), "offset": get(key + "_offset")}
 
 # ---------- SHARED STYLE HELPERS (used by inventory.gd, hotbar.gd, pause_settings.gd, health_hud.gd) ----------
 static func flat(bg: Color, border: Color = Color(0, 0, 0, 0), bw: int = 0, pad_x: int = 0) -> StyleBoxFlat:
