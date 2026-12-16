@@ -110,6 +110,7 @@ func _setup_ui() -> void:
 		"pause_menu": [_key(KEY_ESCAPE), _button(JOY_BUTTON_START)],
 		"inventory": [_key(KEY_TAB), _button(JOY_BUTTON_BACK)],
 		"drop": [_key(KEY_G), _button(JOY_BUTTON_Y)],
+		"grab": [_button(JOY_BUTTON_RIGHT_STICK)],
 	}
 	for action in binds:
 		if not InputMap.has_action(action):
